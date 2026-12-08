@@ -3,6 +3,8 @@ from __future__ import annotations
 import click
 
 from pg2mongo.version import __version__
+from pg2mongo.readiness import check_target_cmd
+from pg2mongo.source_audit import audit_source_cmd
 from pg2mongo.transfer.customer import customer_cmd
 from pg2mongo.transfer.invoice import invoice_cmd
 from pg2mongo.transfer.pickup import pickup_cmd
@@ -76,6 +78,8 @@ transfer_group.add_command(all_cmd, name="all")
 
 
 # Admin / utility
+cli.add_command(check_target_cmd)
+cli.add_command(audit_source_cmd)
 cli.add_command(init_indexes_cmd, name="init-indexes")
 cli.add_command(init_db_cmd, name="init-db")
 cli.add_command(test_connection_cmd, name="test-connection")
@@ -83,6 +87,17 @@ cli.add_command(test_connection_cmd, name="test-connection")
 
 def main():
     cli(prog_name="pg2mongo")
+
+
+@cli.command("check-models")
+def check_models_cmd():
+    """Verify the reviewed import contract against the current local Emsys API."""
+    from pg2mongo.contract import check_api_contract, contract
+    try:
+        check_api_contract()
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"API BSON contract matches reviewed revision {contract()['api_revision'][:12]}")
 
 
 if __name__ == "__main__":

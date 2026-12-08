@@ -37,6 +37,7 @@ SELECT c.id,
        c."address.address1",
        c."address.apt",
        c."time_created",
+       c.time_modified,
        c."created_by_id",
        c."address.address2",
        c."address.city",
@@ -216,17 +217,17 @@ def _flush_customer_batch(
         # Always update updatedAt on write
         from datetime import datetime, timezone
 
-        doc["updatedAt"] = datetime.now(timezone.utc)
 
         requests.append(
             UpdateOne(
-                {"oldID": old_id},
+                {"$or": [{"legacyCustomerId": old_id}, {"oldID": old_id}]},
                 {
                     "$set": doc,
                     "$unset": {
                         "phone1": "",
                         "phone2": "",
                         "createdByID": "",
+                        "address": "",
                     },
                 },
                 upsert=True,
@@ -250,3 +251,4 @@ def _flush_customer_batch(
     except PyMongoError as exc:
         click.secho("❌ Error during customer bulk_write:", fg="red", bold=True)
         click.secho(str(exc), fg="red")
+        raise

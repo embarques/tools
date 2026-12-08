@@ -7,6 +7,7 @@ import click
 from pymongo.errors import PyMongoError
 
 from pg2mongo import collections as cols
+from pg2mongo.references import customer_ids_for_rows
 from pg2mongo.mongo import get_collection
 from pg2mongo.builders.invoice_build import build_invoice_doc
 from pg2mongo.builders.invoice_detail_build import (
@@ -101,7 +102,7 @@ LEFT JOIN employee driver ON driver.id = v.driver_id
 WHERE v.is_void = FALSE
   AND v.registration = 'completed'
   AND v.time_modified BETWEEN SYMMETRIC %s AND %s
-ORDER BY v.invoice_date ASC
+ORDER BY v.time_modified ASC, v.id ASC
 """
 
 
@@ -287,7 +288,8 @@ def _process_single_invoice(
     If any step fails, MongoDB automatically rolls back the entire invoice.
     """
 
-    doc = build_invoice_doc(row)
+    ids = customer_ids_for_rows(mongo_client[mongo_db_name], [row])
+    doc = build_invoice_doc(row, ids)
     old_id = doc.get("oldID")
     number = doc.get("number")
 
@@ -297,7 +299,6 @@ def _process_single_invoice(
 
     journal_docs = journals_by_invoice.get(int(old_id), [])
 
-    doc["updatedAt"] = datetime.now(timezone.utc)
 
     if dry_run:
         details = load_invoice_details(pg_conn, old_id, verbose=verbose)
@@ -327,12 +328,13 @@ def _process_single_invoice(
 
         def txn_ops(sess):
             result = invoices_coll.update_one(
-                {"oldID": old_id},
+                {"$or": [{"legacyInvoiceId": old_id}, {"oldID": old_id}]},
                 {
                     "$set": doc,
                     "$unset": {
                         "user": "",
                         "driver": "",
+                        "employee": "",
                         "invoice_details": "",
                     },
                 },
@@ -345,7 +347,7 @@ def _process_single_invoice(
                 inserted = True
             else:
                 existing = invoices_coll.find_one(
-                    {"oldID": old_id},
+                    {"$or": [{"legacyInvoiceId": old_id}, {"oldID": old_id}]},
                     {"_id": 1},
                     session=sess,
                 )
@@ -378,6 +380,7 @@ def _process_single_invoice(
                 mongo_db_name,
                 invoice_id,
                 journal_docs,
+                invoice_doc=doc,
                 session=sess,
                 verbose=verbose,
             )
@@ -395,8 +398,10 @@ def _process_single_invoice(
                 f"❌ MongoDB error migrating invoice oldID={old_id}: {exc}",
                 fg="red",
             )
+            raise
         except Exception as exc:
             click.secho(
                 f"❌ Unexpected error migrating invoice oldID={old_id}: {exc}",
                 fg="red",
             )
+            raise

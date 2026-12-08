@@ -3,6 +3,8 @@ from __future__ import annotations
 from typing import Tuple
 
 import click
+import certifi
+from urllib.parse import urlparse, parse_qsl
 import psycopg
 from psycopg.rows import dict_row
 from pymongo import MongoClient
@@ -39,7 +41,13 @@ def connect_mongo(settings: Settings, verbose: bool = False) -> MongoClient:
     mg = settings.mongo
     uri = mg.build_uri()
     try:
-        client = MongoClient(uri, serverSelectionTimeoutMS=10000)
+        query = {key.lower(): value for key, value in parse_qsl(urlparse(uri).query)}
+        tls = query.get("tls", query.get("ssl", "" )).lower()
+        tls_enabled = tls == "true" or (uri.startswith("mongodb+srv://") and tls != "false")
+        tls_options = {}
+        if tls_enabled and "tlscafile" not in query:
+            tls_options["tlsCAFile"] = certifi.where()
+        client = MongoClient(uri, serverSelectionTimeoutMS=10000, **tls_options)
         client.admin.command("ping")
         if verbose:
             click.secho(f"Mongo connected → {redact_mongo_uri(uri)}", fg="green")

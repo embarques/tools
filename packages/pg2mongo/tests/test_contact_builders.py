@@ -32,14 +32,17 @@ def test_build_customer_doc_uses_new_contact_shape():
     assert doc["email"] == ""
     assert doc["IDNumber"] == "123456789"
     assert doc["notes"] == ""
-    assert doc["branch"] == {"id": 1, "code": "NYC", "name": "New York"}
-    assert doc["address"] == {
+    assert doc["branch"] == {"_id": 1, "code": "NYC", "name": "New York"}
+    assert {key: doc["addresses"][0][key] for key in ("address1", "city", "state", "zipcode", "country")} == {
         "address1": "123 Main St",
         "city": "Miami",
         "state": "FL",
         "zipcode": "33101",
         "country": "US",
     }
+    assert "address" not in doc
+    assert doc["addresses"][0]["isPrimary"] is True
+    assert doc["legacyCustomerId"] == 10
     assert "phone1" not in doc
     assert "phone2" not in doc
 
@@ -65,8 +68,10 @@ def test_build_employee_doc_uses_new_contact_shape():
     assert doc["phones"] == [
         {"type": "mobile", "number": "+12125552000", "isPrimary": True}
     ]
-    assert doc["branch"] == {"id": 1, "code": "NYC"}
+    assert doc["branch"] == {"_id": 1, "code": "NYC"}
     assert doc["address"] == {
+        "address1": "",
+        "country": "",
         "city": "Bronx",
         "state": "NY",
         "zipcode": "10451",

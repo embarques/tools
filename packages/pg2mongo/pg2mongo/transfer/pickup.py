@@ -7,6 +7,8 @@ from pymongo import UpdateOne
 from pymongo.errors import PyMongoError
 
 from pg2mongo import collections as cols
+from pg2mongo.references import customer_ids_for_rows
+from pg2mongo.contract import validate_document
 from pg2mongo.cli.context import resolve_verbose, verbose_option
 from pg2mongo.transfer.common import (
     resolve_settings_from_ctx,
@@ -28,6 +30,48 @@ FROM vwpickup_api
 WHERE pickup_modified BETWEEN SYMMETRIC %s AND %s
 """
 
+
+PICKUP_SELECT_SQL = """
+        SELECT id,
+               pickup_date,
+               pickup_created,
+               pickup_modified,
+               completed,
+               "user.id",
+               "user.name",
+               "employee.id",
+               "employee.name",
+               "branch.id",
+               "branch.code",
+               sector_id,
+               sector_name,
+               purpose,
+               comment,
+               "sender.id",
+               "sender.name",
+               "sender.phone1",
+               "sender.phone2",
+               "sender.address.address1",
+               "sender.address.apt",
+               "sender.address.address2",
+               "sender.address.city",
+               "sender.address.state",
+               "sender.address.zipcode",
+               "sender.address.country",
+               "receiver.id",
+               "receiver.name",
+               "receiver.phone1",
+               "receiver.phone2",
+               "receiver.address.address1",
+               "receiver.address.apt",
+               "receiver.address.address2",
+               "receiver.address.city",
+               "receiver.address.state",
+               "receiver.address.country"
+        FROM vwpickup_api
+        WHERE pickup_modified BETWEEN SYMMETRIC %s AND %s
+        ORDER BY pickup_modified ASC, id ASC
+        """
 
 @click.command("pickup")
 @click.option(
@@ -78,47 +122,7 @@ def pickup_cmd(
             verbose,
         )
 
-        sql = """
-        SELECT id,
-               pickup_date,
-               pickup_created,
-               pickup_modified,
-               completed,
-               "user.id",
-               "user.name",
-               "employee.id",
-               "employee.name",
-               "branch.id",
-               "branch.code",
-               sector_id,
-               sector_name,
-               purpose,
-               comment,
-               "sender.id",
-               "sender.name",
-               "sender.phone1",
-               "sender.phone2",
-               "sender.address.address1",
-               "sender.address.apt",
-               "sender.address.address2",
-               "sender.address.city",
-               "sender.address.state",
-               "sender.address.zipcode",
-               "sender.address.country",
-               "receiver.id",
-               "receiver.name",
-               "receiver.phone1",
-               "receiver.phone2",
-               "receiver.address.address1",
-               "receiver.address.apt",
-               "receiver.address.address2",
-               "receiver.address.city",
-               "receiver.address.state",
-               "receiver.address.country"
-        FROM vwpickup_api
-        WHERE pickup_modified BETWEEN SYMMETRIC %s AND %s
-        ORDER BY pickup_date ASC
-        """
+
 
         if verbose:
             click.secho(
@@ -137,12 +141,14 @@ def pickup_cmd(
 
         db = mongo_client[settings.mongo.db]
         coll = db[cols.PICKUPS]
-        ensure_counters(db)
+        if not dry_run:
+            ensure_counters(db)
 
         batch_docs = []
+        batch_rows = []
 
         with pg_conn.cursor() as cur:
-            cur.execute(sql, (start_iso, end_iso))
+            cur.execute(PICKUP_SELECT_SQL, (start_iso, end_iso))
 
             with progress:
                 for row in cur:
@@ -162,16 +168,18 @@ def pickup_cmd(
                         progress.secho(f"[pickup] doc={doc!r}", fg="white")
 
                     batch_docs.append(doc)
+                    batch_rows.append(row)
 
                     if len(batch_docs) >= _BATCH_SIZE:
                         _flush_pickup_batch(
-                            db, coll, batch_docs, dry_run, progress.current, verbose=verbose
+                            db, coll, batch_docs, dry_run, progress.current, verbose=verbose, source_rows=batch_rows
                         )
                         batch_docs.clear()
+                        batch_rows.clear()
 
             if batch_docs:
                 _flush_pickup_batch(
-                    db, coll, batch_docs, dry_run, progress.current, verbose=verbose
+                    db, coll, batch_docs, dry_run, progress.current, verbose=verbose, source_rows=batch_rows
                 )
                 batch_docs.clear()
 
@@ -192,13 +200,17 @@ def _flush_pickup_batch(
     processed: int,
     *,
     verbose: bool = False,
+    source_rows=None,
 ):
+    if source_rows is not None:
+        ids = customer_ids_for_rows(db, source_rows)
+        docs = [build_pickup_doc(row, ids) for row in source_rows]
     if dry_run:
         if verbose:
             for doc in docs:
                 old_id = doc.get("oldID")
                 exists = (
-                    coll.find_one({"oldID": old_id}, {"_id": 1}) is not None
+                    coll.find_one({"$or": [{"legacyPickupId": old_id}, {"oldID": old_id}]}, {"_id": 1}) is not None
                     if old_id is not None
                     else False
                 )
@@ -222,7 +234,7 @@ def _flush_pickup_batch(
             continue
 
         # Keep existing Mongo _id on re-sync; assign via counter only for new pickups
-        existing = coll.find_one({"oldID": old_id}, {"_id": 1})
+        existing = coll.find_one({"$or": [{"legacyPickupId": old_id}, {"oldID": old_id}]}, {"_id": 1})
         if existing:
             doc["_id"] = existing["_id"]
         else:
@@ -233,18 +245,21 @@ def _flush_pickup_batch(
                     f"❌ Failed to get next pickup_id for oldID={old_id}: {exc}",
                     fg="red",
                 )
-                continue
+                raise
 
-        doc["updatedAt"] = datetime.now(timezone.utc)
+        validate_document("pickup", doc)
         pending.append(doc)
 
         requests.append(
             UpdateOne(
-                {"oldID": old_id},
+                {"$or": [{"legacyPickupId": old_id}, {"oldID": old_id}]},
                 {
                     "$set": doc,
                     "$unset": {
                         "user": "",
+                        "employee": "",
+                        "sector": "",
+                        "receiver": "",
                     },
                 },
                 upsert=True,
@@ -279,3 +294,4 @@ def _flush_pickup_batch(
     except PyMongoError as exc:
         click.secho("❌ Error during pickup bulk_write:", fg="red", bold=True)
         click.secho(str(exc), fg="red")
+        raise

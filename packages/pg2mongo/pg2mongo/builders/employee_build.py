@@ -1,15 +1,20 @@
 from __future__ import annotations
 
+from pg2mongo.contract import checked
+
 from typing import Any, Dict
 
 from pg2mongo.phones import phone_doc
 
 
+@checked("employee")
 def build_employee_doc(row: Dict[str, Any]) -> Dict[str, Any]:
     """
     Map a Postgres employee row into the current MongoDB employee document.
     """
     address = {
+        "address1": row.get("address.address1") or "",
+        "country": row.get("address.country") or "",
         "city": row.get("address.city") or "",
         "state": row.get("address.state") or "",
         "zipcode": row.get("address.zipcode") or "",
@@ -31,7 +36,7 @@ def build_employee_doc(row: Dict[str, Any]) -> Dict[str, Any]:
     branch_id = row.get("branch_id")
     if branch_id:
         doc["branch"] = {
-            "id": int(branch_id),
+            "_id": int(branch_id),
             "code": row.get("branch_code") or "",
         }
 

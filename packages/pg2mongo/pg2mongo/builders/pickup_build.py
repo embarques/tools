@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pg2mongo.contract import checked
+
 from typing import Dict, Any
 
 from pg2mongo.customer_types import SENDER, RECEIVER, mongo_customer_type
@@ -32,7 +34,7 @@ def _party_doc(row: Dict[str, Any], prefix: str) -> Dict[str, Any] | None:
         )
 
     return {
-        "id": int(party_id),
+
         "name": row.get(f"{prefix}.name") or "",
         "customerType": customer_type,
         "phones": phones,
@@ -43,36 +45,32 @@ def _party_doc(row: Dict[str, Any], prefix: str) -> Dict[str, Any] | None:
             "city": row.get(f"{prefix}.address.city") or "",
             "state": row.get(f"{prefix}.address.state") or "",
             "zipcode": row.get(f"{prefix}.address.zipcode") or "",
+            "country": row.get(f"{prefix}.address.country") or "",
+            "address2": row.get(f"{prefix}.address.address2") or "",
+            "apartment": row.get(f"{prefix}.address.apt") or "",
         },
     }
 
 
-def build_pickup_doc(row: Dict[str, Any]) -> Dict[str, Any]:
+@checked("pickup")
+def build_pickup_doc(row: Dict[str, Any], customer_ids: dict | None = None) -> Dict[str, Any]:
     """
     Build the pickup Mongo doc, matching the shape you described.
     """
     doc: Dict[str, Any] = {
         "oldID": int(row["id"]),
+        "legacyPickupId": int(row["id"]),
         "date": to_utc(row.get("pickup_date")),
         "createdAt": to_utc(row.get("pickup_created")),
         "updatedAt": to_utc(row.get("pickup_modified")),
         "completed": bool(row.get("completed", False)),
         "branch": {
-            "id": int(row.get("branch.id") or 0),
+            "_id": int(row.get("branch.id") or 0),
             "code": row.get("branch.code") or "",
-        },
-        "employee": {
-            "id": int(row.get("employee.id") or 0),
-            "name": row.get("employee.name") or "",
-            "phones": [],
-            "active": True,
         },
         "purpose": row.get("purpose") or "",
         "comments": [],
-        "sector": {
-            "id": int(row.get("sector_id") or 0),
-            "name": row.get("sector_name") or "",
-        },
+
     }
 
     sender = _party_doc(row, "sender")
@@ -81,7 +79,9 @@ def build_pickup_doc(row: Dict[str, Any]) -> Dict[str, Any]:
 
     receiver = _party_doc(row, "receiver")
     if receiver:
-        doc["receiver"] = receiver
+        doc["receivers"] = [receiver]
+
+    doc.setdefault("receivers", [])
 
     # Comments
     comment_text = row.get("comment") or ""
@@ -95,6 +95,9 @@ def build_pickup_doc(row: Dict[str, Any]) -> Dict[str, Any]:
             }
         )
 
+    if customer_ids is not None:
+        from pg2mongo.references import assign_party_ids
+        assign_party_ids(doc, row, customer_ids)
     return doc
 
 

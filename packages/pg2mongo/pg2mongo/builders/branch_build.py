@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from pg2mongo.contract import checked
+
 from typing import Any, Dict
 
 from pg2mongo.phones import phone_doc
 
 
+@checked("branch")
 def build_branch_doc(row: Dict[str, Any]) -> Dict[str, Any]:
     """
     Map a Postgres branch row into the MongoDB branch document.
@@ -19,6 +22,7 @@ def build_branch_doc(row: Dict[str, Any]) -> Dict[str, Any]:
 
     address = {
         "address1": row.get("address.address1") or "",
+        "address2": row.get("address.address2") or "",
         "city": row.get("address.city") or "",
         "state": row.get("address.state") or "",
         "zipcode": row.get("address.zipcode") or "",

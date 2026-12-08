@@ -33,7 +33,8 @@ def test_build_income_statement_doc():
 
     assert doc["_id"] == 42
     assert doc["branch"]["code"] == "TN"
-    assert doc["status"] == "CLOSED"
+    assert doc["status"] == "closed"
     assert doc["summaryTotal"]["invoices"] == 100.0
-    assert doc["summaryTotal"]["accountsTranfer"] == 0.0
-    assert doc["supervisor"]["id"] == 5
+    assert doc["summaryTotal"]["accountsTransfer"] == 0.0
+    assert "supervisor" not in doc
+    assert doc["branch"]["_id"] == 1

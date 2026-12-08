@@ -147,7 +147,7 @@ def delivery_cmd(
                 ops.append(
                     UpdateOne(
                         {"_id": doc["_id"]},
-                        {"$set": doc},
+                        {"$set": doc, "$unset": {"employee": "", "helper1": "", "helper2": ""}},
                         upsert=True,
                     )
                 )

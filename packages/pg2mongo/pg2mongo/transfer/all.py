@@ -187,8 +187,7 @@ def all_cmd(
         except Exception as exc:
             failed.append(entity)
             click.secho(f"❌ {entity} transfer failed: {exc}", fg="red", bold=True)
-            if verbose:
-                raise
+            raise click.ClickException(f"Stopped after {entity} failed; dependent imports were not run") from exc
 
     click.secho(f"\n{'═' * 60}", fg="cyan", bold=True)
     if failed:

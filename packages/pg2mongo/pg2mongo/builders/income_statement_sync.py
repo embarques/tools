@@ -119,7 +119,7 @@ def upsert_income_statements(
         ops.append(
             UpdateOne(
                 {"_id": doc["_id"]},
-                {"$set": doc},
+                {"$set": doc, "$unset": {"supervisor": ""}},
                 upsert=True,
             )
         )

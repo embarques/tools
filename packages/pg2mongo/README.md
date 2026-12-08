@@ -1,6 +1,11 @@
 
 # pg2mongo
 
+For the Tenares launch, follow [the fresh-tenant cutover runbook](FRESH_TENANT.md).
+The existing transfer scope is not a complete accounting migration. Run
+`audit-source`, `check-target --setup-only`, and the final administrator check.
+
+
 Small, focused tool to transfer data from **Postgres** to **MongoDB** in a
 clean, incremental, and developer-friendly way.
 
@@ -26,8 +31,8 @@ Multi-word MongoDB collection names use **snake_case**. Constants live in `pg2mo
 | Collection / field | Name |
 |------------|------|
 | Invoice line items (collection) | `invoice_details` |
-| Invoice detail refs (field on invoice doc) | `invoice_details` |
-| Activity logs | `activity_logs` |
+| Invoice detail refs (field on invoice doc) | `invoiceDetails` |
+| Activity logs | `activity_log` |
 | Income statements | `income_statements` |
 
 Single-word collections (`invoices`, `customers`, `pickups`, etc.) stay lowercase without underscores.
@@ -177,7 +182,7 @@ If either side fails, the error is printed under that section (bad credentials, 
 
 ## 4. Initialize a new Mongo database
 
-Before the first transfer into a new Mongo database, create indexes and seed counter sequences.
+Provision and seed the tenant with `emsys-cli tenant create` first. Importer setup only creates resume indexes and counters; application indexes are owned by `emsys-cli db migrate`.
 
 ### Standard init (idempotent)
 
@@ -188,13 +193,13 @@ pg2mongo init-indexes
 ### Full init with drop/recreate indexes
 
 ```bash
-pg2mongo init-db --drop-existing
+pg2mongo init-db  # --drop-existing is disabled
 pg2mongo init-db --dry-run    # preview only
 ```
 
 Both commands:
 
-1. Create required unique indexes
+1. Create importer resume indexes
 2. Seed the `counters` collection (`pickup_id`, `delivery_id`, etc.)
 3. Ensure required collections exist
 
@@ -267,7 +272,7 @@ pg2mongo transfer all --start-date 2022-01-01 -v
 | customer, container, invoice, pickup | Uses `--start-date` / `--end-date` (same as individual commands) |
 | delivery | Maps date range to `--start-year` / `--end-year` |
 
-If one entity fails, the rest still run. A summary is printed at the end. With `-v`, the command stops on the first error to aid debugging. Each entity header shows step position (e.g. `Transfer: invoice (6/8)`); invoice shows a total count and progress bar.
+If an entity fails, the batch stops immediately and exits nonzero; dependent entities do not run. Each entity header shows step position (e.g. `Transfer: invoice (6/8)`); invoice shows a total count and progress bar.
 
 ### Common options
 
@@ -335,7 +340,7 @@ Invoices are synced inside a **MongoDB transaction** per invoice (header + line 
 
 Before processing, a `COUNT` query reports how many invoices match the date window (e.g. `Invoices: 150 of 7,280 record(s) to process`). During the run you get a progress bar with position, percent, and ETA; with `-v`, each line is prefixed with `[current/total] (pct%)`.
 
-Journal entries are loaded from `vwgeneral_journal` (grouped by `invoice_id`) using the same invoice date window (`inv.time_modified`), filtered by `transaction_type_id IN (2,3,4,8)` and `account_chart_id != 19`, then upserted into `journals` by `oldID` inside the invoice transaction.
+Journal entries are loaded from `vwgeneral_journal` (grouped by `invoice_id`) using the same invoice date window (`inv.time_modified`), filtered by `transaction_type_id IN (2,3,4,8)` and `account_chart_id != 19`, then grouped by transaction into balanced debit/credit documents and upserted by the importer identity (`sourceSystem=pg2mongo`, `sourceId`) inside the invoice transaction. An unbalanced transaction aborts the import.
 
 Full **income statement** rows are upserted from Postgres `income_statement` into `income_statements` (numeric `_id` = Postgres `id`) before invoices run, including any statements referenced by journals. Run `pg2mongo transfer income-statement` separately for a date-window backfill.
 
@@ -494,3 +499,29 @@ pg2mongo --version
 ```
 
 Version is defined in `pg2mongo/version.py`.
+
+
+### Current API model compatibility
+
+The active sibling `../emsys-api` is the storage contract. Run `pg2mongo check-models`
+when auditing or updating import mappings. This explicit audit compares API source
+fingerprints; it is not a requirement for running transfers. Set `EMSYS_API_PATH`
+if the API checkout is elsewhere. If the audit detects changes, inspect the API
+diff and update mappings/tests before refreshing the contract with
+`python -m pg2mongo.contract --refresh`. Never refresh just to bypass a failure.
+The bundled `api_contract.json` records the reviewed API revision and exact source
+hashes, including local changes to those files.
+
+Transfers run directly from Postgres to MongoDB using the bundled, reviewed
+contract; they do not require the API checkout or an API server at runtime.
+Every active document builder checks BSON names, nested types, numeric ranges,
+ObjectIDs, and date/array shapes against that contract. This is storage validation;
+it does not replace all API service rules or a staging database import.
+
+Customers use `addresses`; invoice/pickup parties retain one transaction `address`.
+Import customers before invoices or pickups: source party IDs are resolved to actual
+Mongo customer ObjectIDs. Missing or ambiguous mappings fail. Pickup resolution is
+batched. Dry runs also resolve customer references, so their prerequisite customers
+must already exist in the target; dry-running `all` does not create those customers.
+
+See [the model audit](MODEL_AUDIT.md) for changed mappings and rollout limitations.

@@ -3,10 +3,11 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 import click
+from pg2mongo.contract import validate_document
 from bson import ObjectId
 
 from pg2mongo import collections as cols
-from pg2mongo.builders.journal_build import build_journal_doc
+from pg2mongo.builders.journal_build import build_journal_transactions
 from pg2mongo.utils import pg_row_to_dict
 
 
@@ -67,7 +68,16 @@ def load_journals_by_invoice(
             invoice_id = int(rec.get("invoice_id") or 0)
             if invoice_id <= 0:
                 continue
-            journals.setdefault(invoice_id, []).append(build_journal_doc(rec))
+            journals.setdefault(invoice_id, []).append(rec)
+
+    transaction_owners = {}
+    for invoice_id, rows in journals.items():
+        for row in rows:
+            transaction_id = int(row.get('transaction_id') or 0)
+            prior = transaction_owners.setdefault(transaction_id, invoice_id)
+            if prior != invoice_id:
+                raise ValueError(f'Journal transaction {transaction_id} spans invoices; explicit allocation is required')
+    journals = {key: build_journal_transactions(rows) for key, rows in journals.items()}
 
     if verbose:
         entry_count = sum(len(v) for v in journals.values())
@@ -88,6 +98,7 @@ def upsert_invoice_journals(
     session=None,
     *,
     verbose: bool = False,
+    invoice_doc=None,
 ) -> int:
     """Upsert journal documents for one invoice (same Mongo transaction as the invoice)."""
     if not journal_docs:
@@ -95,15 +106,46 @@ def upsert_invoice_journals(
 
     coll = mongo_client[mongo_db_name][cols.JOURNALS]
     written = 0
+    # One indexed lookup for this invoice's bounded transaction identities.
+    with coll.find(
+        {"sourceSystem": {"$in": list({d['sourceSystem'] for d in journal_docs})},
+         "sourceId": {"$in": [d['sourceId'] for d in journal_docs]}},
+        {"sourceSystem": 1, "sourceId": 1, "version": 1, "transactionStatus": 1,
+         "reconciliationStatus": 1, "clearanceStatus": 1, "pendingChange": 1,
+         "reconciledAt": 1, "clearedAt": 1, "voidedAt": 1, "reversedAt": 1},
+        session=session,
+    ) as cursor:
+        existing_by_key = {(d['sourceSystem'], d['sourceId']): d for d in cursor}
 
     for template in journal_docs:
         doc = dict(template)
-        doc["invoice"] = {"id": invoice_id}
-        old_id = doc["oldID"]
+        doc["invoice"] = {"_id": invoice_id}
+        if invoice_doc:
+            doc["invoice"].update({key: invoice_doc[key] for key in ("number", "cost", "payment", "balance") if key in invoice_doc})
+            sender = invoice_doc.get("sender")
+            if sender:
+                doc["customer"] = {key: sender[key] for key in ("_id", "name") if key in sender}
+        validate_document("journal", doc)
+        current = existing_by_key.get((doc["sourceSystem"], doc["sourceId"]))
+        if isinstance(current, dict) and (
+            current.get('pendingChange') or current.get('version', 1) > 1
+            or current.get('transactionStatus', 'ACTIVE') != 'ACTIVE'
+            or current.get('reconciliationStatus') == 'RECONCILED'
+            or current.get('clearanceStatus') == 'CLEARED'
+            or any(current.get(key) for key in ('reconciledAt', 'clearedAt', 'voidedAt', 'reversedAt'))
+        ):
+            raise ValueError(f"Journal {doc['sourceId']} has application lifecycle activity; offline import cannot replace it")
+        # Remove old one-row journals only inside the parent invoice transaction.
+        coll.delete_many({"$or": [{"invoice.id": invoice_id}, {"invoice._id": invoice_id}],
+                          "oldID": {"$in": doc["sourceJournalIds"]},
+                          "sourceSystem": {"$exists": False}}, session=session)
 
+        initial_state = {key: doc.pop(key) for key in (
+            'version', 'transactionStatus', 'pendingChange', 'reconciliationStatus',
+            'autoReconciled', 'clearanceStatus') if key in doc}
         coll.update_one(
-            {"oldID": old_id},
-            {"$set": doc},
+            {"sourceSystem": doc["sourceSystem"], "sourceId": doc["sourceId"]},
+            {"$set": doc, "$setOnInsert": initial_state},
             upsert=True,
             session=session,
         )
@@ -112,7 +154,7 @@ def upsert_invoice_journals(
         if verbose:
             account = (doc.get("accounts") or [{}])[0]
             click.secho(
-                f"[journal] upserted oldID={old_id} "
+                f"[journal] upserted sourceId={doc['sourceId']} "
                 f"account={account.get('name', '')}",
                 fg="blue",
             )

@@ -20,8 +20,9 @@ INCOME_STATEMENTS = "income_statements"
 ROLES = "roles"
 PERMISSIONS = "permissions"
 CITIES = "cities"
-ACTIVITY_LOGS = "activity_logs"
+ACTIVITY_LOGS = "activity_log"
 JOURNALS = "journals"
+BARCODES = "barcodes"
 
 # Invoice document field holding references to invoice_details documents
 INVOICE_DETAILS_FIELD = "invoiceDetails"

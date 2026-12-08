@@ -18,14 +18,26 @@ def test_get_config_path_from_parent_context():
     assert get_verbose(child) is True
 
 
-def test_find_db_toml_in_project_root():
+@pytest.fixture
+def isolated_config(tmp_path, monkeypatch):
+    from pg2mongo import config
+    project = tmp_path / "pg2mongo"
+    project.mkdir()
+    content = (Path(__file__).resolve().parents[1] / "db.example.toml").read_text()
+    (project / "db.toml").write_text(content)
+    monkeypatch.setattr(config, '_PROJECT_ROOT', project)
+    monkeypatch.chdir(tmp_path)
+    return project / "db.toml"
+
+
+def test_find_db_toml_in_project_root(isolated_config):
     path = _find_db_toml()
-    assert path is not None
+    assert path == isolated_config
     assert path.name == "db.toml"
     assert "pg2mongo" in str(path)
 
 
-def test_load_settings_without_explicit_path():
+def test_load_settings_without_explicit_path(isolated_config):
     settings = load_settings(None)
     assert settings.postgres.db
     assert settings.mongo.db

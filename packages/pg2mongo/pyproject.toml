@@ -11,6 +11,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
   "click>=8.1",
+  "certifi>=2024.2.2",
   "psycopg[binary]>=3.1",
   "pymongo>=4.8",
   "pydantic>=2.7",
@@ -25,3 +26,9 @@ pg2mongo = "pg2mongo.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
+
+[tool.setuptools.package-data]
+pg2mongo = ["api_contract.json"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from pg2mongo.contract import checked
+
 from typing import Any, Dict
 
 from pg2mongo.utils import to_utc
 
 
+@checked("user")
 def build_user_doc(row: Dict[str, Any]) -> Dict[str, Any]:
     """
     Map a Postgres auth_user + user_profile row into the MongoDB user document.
@@ -17,23 +20,23 @@ def build_user_doc(row: Dict[str, Any]) -> Dict[str, Any]:
     branch = None
     if branch_id:
         branch = {
-            "id": int(branch_id),
+            "_id": int(branch_id),
             "name": row.get("branch_name") or "",
-            "code": row.get("branch_code") or "",
         }
 
     doc: Dict[str, Any] = {
         "_id": row["id"],
-        "uid": row.get("uid") or "",
         "email": row.get("email") or "",
-        "userName": row.get("username") or "",
-        "fullName": row.get("full_name") or "",
+        "name": row.get("full_name") or row.get("username") or "",
         "active": bool(row.get("is_active", True)),
         "branch": branch,
-        "role": None,
         "createdAt": to_utc(row.get("time_created")),
         "updatedAt": to_utc(row.get("time_created")),
     }
+
+    # Firebase identity and role are managed by the API, not legacy auth_user.
+    if row.get("uid"):
+        doc["uid"] = row["uid"]
 
     # If later you uncomment RegistrationKey fields in the Go model,
     # you can also add:

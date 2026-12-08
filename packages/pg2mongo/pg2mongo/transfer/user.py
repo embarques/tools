@@ -17,14 +17,18 @@ USER_SQL = """
 SELECT
     u.id,
     u.username,
+    u.email,
+    u.is_active,
     u.first_name AS full_name,
     u.date_joined AS time_created,
     COALESCE(p.register_key, ''::character varying) AS register_key,
     COALESCE(p.temp_key, ''::character varying)     AS temp_key,
-    COALESCE(p.branch_id, 0)                        AS branch_id
+    COALESCE(p.branch_id, 0)                        AS branch_id,
+    COALESCE(b.name, '') AS branch_name
 FROM auth_user u
 LEFT JOIN user_profile p
     ON p.user_id = u."id"
+LEFT JOIN branch b ON b.id = p.branch_id
 ORDER BY u.id
 """
 
@@ -102,7 +106,7 @@ def user_cmd(
             for row in rows:
                 doc = build_user_doc(row)
                 branch = doc.get("branch") or {}
-                hint = f"id={doc.get('_id')} userName={doc.get('userName')}"
+                hint = f"id={doc.get('_id')} userName={doc.get('name')}"
                 if progress.enabled(2):
                     hint += f" branch={branch.get('code', '')} active={doc.get('active')}"
                 progress.step(hint, emit=verbose)
@@ -116,7 +120,6 @@ def user_cmd(
                         {
                             "$set": doc,
                             "$unset": {
-                                "name": "",
                                 "password": "",
                                 "startTime": "",
                                 "endTime": "",

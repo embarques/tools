@@ -1,7 +1,10 @@
+from bson import ObjectId
+
 from pg2mongo.builders.invoice_build import build_invoice_doc
 
 
 def test_build_invoice_doc_uses_new_reference_shape():
+    sender_id, receiver_id = ObjectId(), ObjectId()
     doc = build_invoice_doc(
         {
             "id": 1001,
@@ -32,28 +35,32 @@ def test_build_invoice_doc_uses_new_reference_shape():
             "receiver.name": "Receiver Co",
             "receiver.cus_type": 1,
             "receiver.phone1": "(305) 555-2000",
-        }
+        },
+        {11: sender_id, 12: receiver_id},
     )
 
-    assert doc["branch"] == {"id": 1, "code": "NYC"}
-    assert doc["container"] == {"id": 2, "name": "Container A"}
-    assert doc["employee"] == {
-        "id": 5,
-        "name": "Tasador",
-        "userName": "tasador1",
-        "fullName": "Tasador",
+    assert doc["branch"] == {"_id": 1, "code": "NYC"}
+    assert doc["container"] == {"_id": 2, "name": "Container A"}
+    assert doc["receivedBy"] == {
+        "type": "employee", "_id": "5", "name": "Tasador",
+        "employee": {"_id": 5, "name": "Tasador"},
     }
-    assert doc["sender"]["id"] == 11
+    assert doc["createdBy"] == {"_id": 9, "name": "tasador1"}
+    assert doc["supervisor"] == {"_id": 5, "name": "Tasador"}
+    assert "employee" not in doc
+    assert doc["sender"]["_id"] == sender_id
     assert doc["sender"]["customerType"] == 1
     assert doc["sender"]["phones"] == [
         {"type": "business", "number": "+13055551000", "isPrimary": True}
     ]
     assert doc["sender"]["address"] == {
+        "address2": "",
+        "apartment": "",
         "city": "Miami",
         "state": "FL",
         "zipcode": "33101",
     }
-    assert doc["receiver"]["id"] == 12
+    assert doc["receiver"]["_id"] == receiver_id
     assert doc["receiver"]["customerType"] == 2
     assert doc["receiver"]["phones"] == [
         {"type": "mobile", "number": "+13055552000", "isPrimary": True}

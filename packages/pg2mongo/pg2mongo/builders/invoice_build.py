@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pg2mongo.contract import checked
+
 from typing import Dict, Any
 
 from pg2mongo import collections as cols
@@ -22,7 +24,7 @@ def _ref_with_id(value: Any, **extra: Any) -> Dict[str, Any]:
     ref: Dict[str, Any] = {}
     parsed_id = _safe_int(value)
     if parsed_id is not None:
-        ref["id"] = parsed_id
+        ref["_id"] = parsed_id
     for key, val in extra.items():
         if val not in (None, ""):
             ref[key] = val
@@ -48,7 +50,7 @@ def _party_doc(
         phones.append(phone_doc("business", phone2))
 
     party: Dict[str, Any] = {
-        "id": party_id,
+
         "name": row.get(f"{prefix}.name") or "",
         "customerType": mongo_customer_type(
             row.get(f"{prefix}.cus_type"),
@@ -63,6 +65,10 @@ def _party_doc(
         },
     }
 
+    party["address"]["address2"] = row.get(f"{prefix}.address.address2") or ""
+    party["address"]["apartment"] = row.get(f"{prefix}.address.apt") or ""
+    party["email"] = row.get(f"{prefix}.email") or ""
+
     address1 = row.get(f"{prefix}.address.address1") or ""
     country = row.get(f"{prefix}.address.country") or ""
     if address1:
@@ -70,19 +76,20 @@ def _party_doc(
     if country:
         party["address"]["country"] = country
 
-    branch = _ref_with_id(row.get(f"{prefix}.branch_id"))
-    if branch:
-        party["branch"] = branch
-
     return party
 
 
-def build_invoice_doc(row: Dict[str, Any]) -> Dict[str, Any]:
+@checked("invoice")
+def build_invoice_doc(row: Dict[str, Any], customer_ids: dict | None = None) -> Dict[str, Any]:
     """
     Build a Mongo invoice document from a vwinvoice_api row.
     """
     doc: Dict[str, Any] = {
         "oldID": int(row["id"]),
+        "legacyInvoiceId": int(row["id"]),
+        "registration": "COMPLETED",
+        "isVoid": bool(row.get("is_void", False)),
+        "isArchive": bool(row.get("is_archive", False)),
         "number": row.get("number") or "",
         "createdAt": to_utc(row.get("time_created")),
         "updatedAt": to_utc(row.get("time_modified")),
@@ -93,13 +100,7 @@ def build_invoice_doc(row: Dict[str, Any]) -> Dict[str, Any]:
             row.get("branch_id"),
             code=row.get("branch_code") or "",
         ),
-        "cost": decimal_to_float(row.get("cost")),
-        "employee": _ref_with_id(
-            row.get("driver_id") or row.get("user_id"),
-            name=row.get("driver.name") or "",
-            userName=row.get("user.name") or "",
-            fullName=row.get("driver.name") or row.get("user.name") or "",
-        ),
+        "cost": decimal_to_float(row.get("cost") or 0),
         "container": _ref_with_id(
             row.get("container_id"),
             name=row.get("container_designation") or "",
@@ -111,6 +112,19 @@ def build_invoice_doc(row: Dict[str, Any]) -> Dict[str, Any]:
         cols.INVOICE_DETAILS_FIELD: [],
     }
 
+    # The digitizer is a user; responsibility belongs to the source supervisor.
+    user_id = _safe_int(row.get("user_id"))
+    if user_id:
+        doc["createdBy"] = {"_id": user_id, "name": row.get("user.name") or ""}
+    driver_id = _safe_int(row.get("driver_id"))
+    if driver_id:
+        name = row.get("driver.name") or ""
+        doc["supervisor"] = {"_id": driver_id, "name": name}
+        doc["receivedBy"] = {
+            "type": "employee", "_id": str(driver_id), "name": name,
+            "employee": {"_id": driver_id, "name": name},
+        }
+
     sender = _party_doc(row, "sender", "business", SENDER)
     if sender:
         doc["sender"] = sender
@@ -119,4 +133,7 @@ def build_invoice_doc(row: Dict[str, Any]) -> Dict[str, Any]:
     if receiver:
         doc["receiver"] = receiver
 
+    if customer_ids is not None:
+        from pg2mongo.references import assign_party_ids
+        assign_party_ids(doc, row, customer_ids)
     return doc
