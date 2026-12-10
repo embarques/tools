@@ -1,3 +1,20 @@
+# December 10 merge validation
+
+Resolved conflicts with dev while retaining lookup-table imports, shared contact
+helpers, container seal mapping, insert-only users and immutable pickup IDs.
+Explicit legacy IDs and strict customer resolution remain the import identity
+contract; natural-key helpers remain available for existing callers.
+
+Reviewed the API invoice-comments additions at revision
+96eeac8972eb81f9b069d7bd5073ba4474ffabd8 and refreshed the bundled BSON snapshot.
+Comments are optional for historical invoices and resync does not set/unset them.
+Added tests for comment BSON shape and the pickup immutable-ID update.
+The combined suite passed 101 tests; 2 database integration tests were skipped.
+Adjusted the older natural-key test to assert retained resume metadata, the
+employee fixture to include shared address fields, and the pickup fixture to
+provide its source identity. No tests were skipped or removed to resolve conflicts.
+Financial completeness, settlement evidence and reporting limits below remain.
+
 # Fresh-tenant follow-up audit
 
 Reviewed against API `365f587` and the current working tree. The contract now

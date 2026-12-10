@@ -71,6 +71,8 @@ def test_build_employee_doc_uses_new_contact_shape():
     assert doc["branch"] == {"_id": 1, "code": "NYC"}
     assert doc["address"] == {
         "address1": "",
+        "address2": "",
+        "apartment": "",
         "country": "",
         "city": "Bronx",
         "state": "NY",

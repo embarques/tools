@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pg2mongo.contract import checked
+from pg2mongo.builders.contacts import primary_phone_number
 
 from typing import Dict, Any
 
@@ -109,15 +110,26 @@ def format_pickup_date(value) -> str:
     return str(value)
 
 
+def _party_address_city(party: dict) -> str:
+    address = party.get("address") or {}
+    if address.get("city"):
+        return address["city"]
+    for entry in party.get("addresses") or []:
+        if entry.get("isPrimary"):
+            return entry.get("city") or ""
+    addresses = party.get("addresses") or []
+    if addresses:
+        return addresses[0].get("city") or ""
+    return ""
+
+
 def format_pickup_verbose(doc: dict, *, action: str) -> str:
     """One-line summary for verbose pickup transfer output."""
-    pickup_id = doc.get("_id", doc.get("oldID"))
+    pickup_id = doc.get("_id", "?")
     sender = doc.get("sender") or {}
-    address = sender.get("address") or {}
     name = sender.get("name") or ""
-    phones = sender.get("phones") or []
-    phone = phones[0].get("number", "") if phones else ""
-    city = address.get("city") or ""
+    phone = primary_phone_number(sender.get("phones") or [])
+    city = _party_address_city(sender)
     date_str = format_pickup_date(doc.get("date"))
     return (
         f"[pickup] {action} id={pickup_id} name={name} "

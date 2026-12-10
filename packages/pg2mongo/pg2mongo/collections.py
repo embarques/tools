@@ -20,7 +20,9 @@ INCOME_STATEMENTS = "income_statements"
 ROLES = "roles"
 PERMISSIONS = "permissions"
 CITIES = "cities"
-ACTIVITY_LOGS = "activity_log"
+INVOICE_DESCRIPTIONS = "invoice_descriptions"
+ACTIVITY_LOG = "activity_log"
+ACTIVITY_LOGS = ACTIVITY_LOG
 JOURNALS = "journals"
 BARCODES = "barcodes"
 

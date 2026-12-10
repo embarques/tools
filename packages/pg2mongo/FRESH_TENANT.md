@@ -94,8 +94,8 @@ required customers. Neither a dry run nor a small limit proves completeness.
 Do not import over an application accepting writes. Journals with application
 lifecycle activity are rejected, rolling back their parent invoice transaction. Numeric source user IDs can
 overlap newly created application users. Complete the legacy user import before
-creating the initial administrator. Repeated imports preserve Firebase UID, role,
-login schedule and employee links; they still sync legacy profile/status fields.
+creating the initial administrator. Legacy user import is insert-only: repeated runs leave existing user profiles,
+Firebase UID, roles, schedules and employee links unchanged.
 
 Journal source identity is `pg2mongo` / `journal-transaction:<numeric-id>`.
 The API bridge can use a transaction-number identity under `legacy-api`, so do

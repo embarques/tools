@@ -5,7 +5,7 @@ from typing import Optional
 import click
 from pymongo import UpdateOne
 
-from pg2mongo.builders.user_build import build_user_doc
+from pg2mongo.builders.user_build import build_user_doc, user_insert_op
 from pg2mongo import collections as cols
 from pg2mongo.clients import connect_postgres, connect_mongo
 from pg2mongo.cli.context import resolve_verbose, verbose_option
@@ -114,23 +114,7 @@ def user_cmd(
                 if progress.enabled(4):
                     progress.secho(f"[user] doc={doc!r}", fg="white")
 
-                ops.append(
-                    UpdateOne(
-                        {"_id": doc["_id"]},
-                        {
-                            "$set": doc,
-                            "$unset": {
-                                "password": "",
-                                "startTime": "",
-                                "endTime": "",
-                                "createdById": "",
-                                "accessCode": "",
-                                "type": "",
-                            },
-                        },
-                        upsert=True,
-                    )
-                )
+                ops.append(user_insert_op(doc))
 
         if dry_run:
             click.secho(

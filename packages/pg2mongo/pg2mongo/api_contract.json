@@ -1,5 +1,5 @@
 {
-  "api_revision": "365f587113019d910492109b594cbc084a8500f1",
+  "api_revision": "96eeac8972eb81f9b069d7bd5073ba4474ffabd8",
   "sources": {
     "internal/barcode/model.go": "bae4e46510b92ad31592ef4e731fb427aad8e130201a02080da91768b62046bd",
     "internal/branch/repository.go": "835c8dc020c82234ec71285567399f4718aaafe6c2812c2cc459049f3ff3b73c",
@@ -35,10 +35,10 @@
     "internal/income_statement/repository.go": "896c5b3bddbfe2fb2127f98f7cba5bbeb774ae2bd3f6791e82ec342e5f346984",
     "internal/income_statement/service.go": "2464b90698caa2d0d36e78c3954a1beee0baa58460b9aadf23dd9feaf68f95e1",
     "internal/invoice/legacy_sync.go": "27df1ca833cf48ab9a28dbb1c5a6c6b3b590ec4fd835844da06d8ada566b0ada",
-    "internal/invoice/model.go": "1774ea93628367b2e141113d9e62de7580571a8ffb86de5a818773fceb135ca5",
-    "internal/invoice/repository.go": "31a485d0e974ed8ec862b68e6b9dfbdddd3682f1c0774eb6cade947631745eae",
+    "internal/invoice/model.go": "f5952b06a7f29312ea7af4867e47d52c87013ca6711ea6ceb34a82d2c1363a59",
+    "internal/invoice/repository.go": "87f965aa89598eaf49c59630f0f363ab80e9023d76fc70e7ccf1a7d45e8e357d",
     "internal/invoice/reserved_model.go": "2e54c0f1575b3c667d1c556c68b4f9424b0950a4a3314972baf0bdddc1a61076",
-    "internal/invoice/service.go": "bcbec9596a43ee4dc42853b024f15586a8599da38f7c5788c2786143f1ad6319",
+    "internal/invoice/service.go": "a15c0b42043ea3b7ef3009839ccd187133dd2de5a23d5836a4299d9829ee557d",
     "internal/journal/inventory_input.go": "b8e354d13f9f3f25eee115842acb7b8363de9e59be25350f8be028cfe0be1ed2",
     "internal/journal/model.go": "62f48474c9989763aa4b7c711c3c89d7c00bfb556d40b0219c4e148f895a0e1a",
     "internal/journal/repository.go": "7c797b025e00d8e2847d78123664b7f17b85a870ec68cb9c78d92d8a9e4e95df",
@@ -402,6 +402,7 @@
       "allocation": "*invoice.InvoiceAllocation",
       "balance": "float64",
       "branch": "*core.BranchDTO",
+      "comments": "[]invoice.InvoiceComment",
       "container": "*core.Container",
       "cost": "float64",
       "createdAt": "*time.Time",
@@ -449,6 +450,12 @@
       "status": "string",
       "token": "string",
       "userId": "uint16"
+    },
+    "invoice.InvoiceComment": {
+      "createdAt": "*time.Time",
+      "createdBy": "*core.UserDTO",
+      "description": "string",
+      "id": "primitive.ObjectID"
     },
     "invoice.InvoiceDetail": {
       "_id": "primitive.ObjectID",

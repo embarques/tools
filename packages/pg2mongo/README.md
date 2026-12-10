@@ -525,3 +525,13 @@ batched. Dry runs also resolve customer references, so their prerequisite custom
 must already exist in the target; dry-running `all` does not create those customers.
 
 See [the model audit](MODEL_AUDIT.md) for changed mappings and rollout limitations.
+
+## Lookup table imports
+
+The `transfer tables` command remains available for cities and invoice descriptions.
+
+```sh
+pg2mongo transfer tables --tables city,invoice_description --dry-run
+```
+
+Legacy users are inserted only when missing; existing users and their Firebase identity, role, profile and schedule remain unchanged.

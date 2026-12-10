@@ -8,6 +8,7 @@ from bson import ObjectId
 
 from pg2mongo.customer_types import mongo_customer_type
 from pg2mongo.phones import phone_doc
+from pg2mongo.builders.contacts import normalize_address_fields, primary_phone_number
 from pg2mongo.utils import to_utc
 
 
@@ -56,4 +57,10 @@ def build_customer_doc(row: Dict[str, Any]) -> Dict[str, Any]:
         }],
         "active": bool(row.get("active", True)),
     }
+    address = doc["addresses"][0]
+    address.update(normalize_address_fields(address))
+    address["label"] = "Primary"
+    phone = primary_phone_number(phones)
+    if phone:
+        address["phone"] = phone
     return doc

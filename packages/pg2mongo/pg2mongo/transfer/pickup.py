@@ -250,11 +250,14 @@ def _flush_pickup_batch(
         validate_document("pickup", doc)
         pending.append(doc)
 
+        doc_id = doc["_id"]
+        set_doc = {key: value for key, value in doc.items() if key != "_id"}
         requests.append(
             UpdateOne(
                 {"$or": [{"legacyPickupId": old_id}, {"oldID": old_id}]},
                 {
-                    "$set": doc,
+                    "$set": set_doc,
+                    "$setOnInsert": {"_id": doc_id},
                     "$unset": {
                         "user": "",
                         "employee": "",

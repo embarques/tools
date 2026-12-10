@@ -108,3 +108,27 @@ def test_journal_state_is_initial_only_and_bank_approvals_are_not_invented():
     assert update['$setOnInsert']['clearanceStatus'] == 'OUTSTANDING'
     assert 'invoicePaymentApplied' not in update['$set']
     assert 'reconciledAt' not in update['$set'] and 'clearedAt' not in update['$set']
+
+
+def test_pickup_resync_keeps_existing_id_out_of_set():
+    from pg2mongo.transfer.pickup import _flush_pickup_batch
+    db, coll = MagicMock(), MagicMock()
+    coll.find_one.return_value = {'_id': 17}
+    doc = {'oldID': 42, 'legacyPickupId': 42, 'completed': False}
+    _flush_pickup_batch(db, coll, [doc], False, 1)
+    operation = coll.bulk_write.call_args.args[0][0]
+    assert operation._filter == {'$or': [{'legacyPickupId': 42}, {'oldID': 42}]}
+    assert '_id' not in operation._doc['$set']
+    assert operation._doc['$setOnInsert'] == {'_id': 17}
+    assert operation._doc['$set']['legacyPickupId'] == 42
+
+
+def test_current_invoice_comment_storage_shape():
+    from datetime import datetime, timezone
+    from bson import ObjectId
+    from pg2mongo.contract import validate_document
+    validate_document('invoice', {'comments': [{
+        'id': ObjectId(), 'description': 'Historical note',
+        'createdAt': datetime.now(timezone.utc),
+        'createdBy': {'_id': 1, 'name': 'Reviewer'},
+    }]})
