@@ -17,7 +17,8 @@ def test_customer_match_filter_uses_id_number_when_present():
         "customerType": 1,
         "IDNumber": "RNC-123",
     }
-    assert "oldID" not in doc
+    # Resume metadata does not alter the natural-key helper contract.
+    assert doc["legacyCustomerId"] == doc["oldID"] == 99
 
 
 def test_invoice_match_filter():

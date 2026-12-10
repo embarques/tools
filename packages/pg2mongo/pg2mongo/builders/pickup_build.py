@@ -1,55 +1,90 @@
 from __future__ import annotations
 
+from pg2mongo.contract import checked
+from pg2mongo.builders.contacts import primary_phone_number
+
 from typing import Dict, Any
 
-from pg2mongo.builders.contacts import primary_phone_number
-from pg2mongo.builders.embedded import (
-    branch_dto,
-    customer_snapshot,
-)
-from pg2mongo.customer_types import RECEIVER, SENDER
+from pg2mongo.customer_types import SENDER, RECEIVER, mongo_customer_type
+from pg2mongo.phones import phone_doc
 from pg2mongo.utils import to_utc
 
 
-def build_pickup_doc(row: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Build the tenant ``pickups`` document matching ``internal/pickup.Pickup``.
+def _party_doc(row: Dict[str, Any], prefix: str) -> Dict[str, Any] | None:
+    party_id = row.get(f"{prefix}.id")
+    if not party_id:
+        return None
 
-    Does not write obsolete fields: user, employee, sector, singular receiver.
+    phone1 = row.get(f"{prefix}.phone1") or ""
+    phone2 = row.get(f"{prefix}.phone2") or ""
+    phones = []
+    if phone1:
+        phones.append(phone_doc("mobile", phone1, is_primary=True))
+    if phone2:
+        phones.append(phone_doc("business", phone2))
+
+    default_customer_type = SENDER if prefix == "sender" else RECEIVER
+
+    customer_type = row.get(f"{prefix}.customerType")
+    if customer_type is not None:
+        customer_type = int(customer_type)
+    else:
+        customer_type = mongo_customer_type(
+            row.get(f"{prefix}.cus_type"),
+            default=default_customer_type,
+        )
+
+    return {
+
+        "name": row.get(f"{prefix}.name") or "",
+        "customerType": customer_type,
+        "phones": phones,
+        "email": row.get(f"{prefix}.email") or "",
+        "IDNumber": row.get(f"{prefix}.id_number") or "",
+        "address": {
+            "address1": row.get(f"{prefix}.address.address1") or "",
+            "city": row.get(f"{prefix}.address.city") or "",
+            "state": row.get(f"{prefix}.address.state") or "",
+            "zipcode": row.get(f"{prefix}.address.zipcode") or "",
+            "country": row.get(f"{prefix}.address.country") or "",
+            "address2": row.get(f"{prefix}.address.address2") or "",
+            "apartment": row.get(f"{prefix}.address.apt") or "",
+        },
+    }
+
+
+@checked("pickup")
+def build_pickup_doc(row: Dict[str, Any], customer_ids: dict | None = None) -> Dict[str, Any]:
+    """
+    Build the pickup Mongo doc, matching the shape you described.
     """
     doc: Dict[str, Any] = {
+        "oldID": int(row["id"]),
+        "legacyPickupId": int(row["id"]),
         "date": to_utc(row.get("pickup_date")),
         "createdAt": to_utc(row.get("pickup_created")),
         "updatedAt": to_utc(row.get("pickup_modified")),
         "completed": bool(row.get("completed", False)),
-        "branch": branch_dto(
-            row.get("branch.id"),
-            code=row.get("branch.code") or "",
-        ),
+        "branch": {
+            "_id": int(row.get("branch.id") or 0),
+            "code": row.get("branch.code") or "",
+        },
         "purpose": row.get("purpose") or "",
         "comments": [],
+
     }
 
-    sender = customer_snapshot(
-        row,
-        "sender",
-        default_customer_type=SENDER,
-        primary_phone_type="business",
-        secondary_phone_type="business",
-    )
+    sender = _party_doc(row, "sender")
     if sender:
         doc["sender"] = sender
 
-    receiver = customer_snapshot(
-        row,
-        "receiver",
-        default_customer_type=RECEIVER,
-        primary_phone_type="mobile",
-        secondary_phone_type="home",
-    )
+    receiver = _party_doc(row, "receiver")
     if receiver:
         doc["receivers"] = [receiver]
 
+    doc.setdefault("receivers", [])
+
+    # Comments
     comment_text = row.get("comment") or ""
     if comment_text:
         doc["comments"].append(
@@ -61,6 +96,9 @@ def build_pickup_doc(row: Dict[str, Any]) -> Dict[str, Any]:
             }
         )
 
+    if customer_ids is not None:
+        from pg2mongo.references import assign_party_ids
+        assign_party_ids(doc, row, customer_ids)
     return doc
 
 

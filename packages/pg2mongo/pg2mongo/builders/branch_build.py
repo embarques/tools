@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from pg2mongo.contract import checked
+
 from typing import Any, Dict
 
 from pg2mongo.builders.contacts import phones_from_legacy
 from pg2mongo.builders.embedded import address_from_row
 
 
+@checked("branch")
 def build_branch_doc(row: Dict[str, Any]) -> Dict[str, Any]:
     """Map a Postgres branch row into the API-shaped ``branches`` document."""
     address = address_from_row(row)

@@ -1,10 +1,7 @@
 """
 MongoDB collection names and related document field names.
 
-Naming split (matches the Go / Mongo app):
-  - **Collections**: lowercase; multi-word → snake_case (``invoice_details``).
-  - **Document fields**: camelCase from Go ``bson`` tags (``createdAt``, ``oldID``,
-    ``invoiceDetails``, ``customerType``, etc.).
+Multi-word names use snake_case to match the database.
 """
 
 # Collections (single-word names stay lowercase without underscores)
@@ -25,9 +22,9 @@ PERMISSIONS = "permissions"
 CITIES = "cities"
 INVOICE_DESCRIPTIONS = "invoice_descriptions"
 ACTIVITY_LOG = "activity_log"
-# Backward-compatible alias (deprecated)
 ACTIVITY_LOGS = ACTIVITY_LOG
 JOURNALS = "journals"
+BARCODES = "barcodes"
 
 # Invoice document field holding references to invoice_details documents
 INVOICE_DETAILS_FIELD = "invoiceDetails"

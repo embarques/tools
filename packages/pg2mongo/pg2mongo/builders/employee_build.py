@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from pg2mongo.contract import checked
+
 from typing import Any, Dict
 
 from pg2mongo.builders.contacts import phones_from_legacy
 from pg2mongo.builders.embedded import address_from_row, branch_dto
 
 
+@checked("employee")
 def build_employee_doc(row: Dict[str, Any]) -> Dict[str, Any]:
     """Map a Postgres employee row into the API-shaped ``employees`` document."""
     address = address_from_row(row)

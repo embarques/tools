@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pg2mongo.contract import checked
+
 from typing import Any, Dict
 
 from pymongo import UpdateOne
@@ -7,6 +9,7 @@ from pymongo import UpdateOne
 from pg2mongo.utils import to_utc
 
 
+@checked("user")
 def build_user_doc(row: Dict[str, Any]) -> Dict[str, Any]:
     """
     Map a Postgres auth_user + user_profile row into the MongoDB user document.
@@ -30,7 +33,6 @@ def build_user_doc(row: Dict[str, Any]) -> Dict[str, Any]:
 
     doc: Dict[str, Any] = {
         "_id": row["id"],
-        "uid": row.get("uid") or "",
         "email": row.get("email") or "",
         "name": name,
         "active": bool(row.get("is_active", True)),
@@ -40,6 +42,8 @@ def build_user_doc(row: Dict[str, Any]) -> Dict[str, Any]:
     if branch:
         doc["branch"] = branch
 
+    if row.get("uid"):
+        doc["uid"] = row["uid"]
     return doc
 
 

@@ -7,6 +7,7 @@ import click
 from pymongo.errors import PyMongoError
 
 from pg2mongo import collections as cols
+from pg2mongo.references import customer_ids_for_rows
 from pg2mongo.mongo import get_collection
 from pg2mongo.builders.invoice_build import build_invoice_doc
 from pg2mongo.builders.invoice_detail_build import (
@@ -29,7 +30,6 @@ from pg2mongo.transfer.common import (
     close_connections_safe,
 )
 from pg2mongo.transfer.progress import TransferProgress, count_sql_rows
-from pg2mongo.match_keys import invoice_match_filter
 from pg2mongo.cli.context import resolve_verbose, verbose_option
 
 
@@ -63,7 +63,6 @@ SELECT v.id,
        v.payment,
        v.discount,
        v.recharge,
-       v.registration,
 
        v."sender.id",
        v."sender.cus_type",
@@ -103,7 +102,7 @@ LEFT JOIN employee driver ON driver.id = v.driver_id
 WHERE v.is_void = FALSE
   AND v.registration = 'completed'
   AND v.time_modified BETWEEN SYMMETRIC %s AND %s
-ORDER BY v.invoice_date ASC
+ORDER BY v.time_modified ASC, v.id ASC
 """
 
 
@@ -230,8 +229,7 @@ def invoice_cmd(
                         break
 
                     doc = build_invoice_doc(row)
-                    pg_invoice_id = int(row["id"])
-                    hint = f"pg={pg_invoice_id} number={doc.get('number')}"
+                    hint = f"oldID={doc.get('oldID')} number={doc.get('number')}"
                     if progress.enabled(2):
                         sender = doc.get("sender") or {}
                         branch = doc.get("branch") or {}
@@ -290,26 +288,26 @@ def _process_single_invoice(
     If any step fails, MongoDB automatically rolls back the entire invoice.
     """
 
-    doc = build_invoice_doc(row)
-    pg_invoice_id = int(row["id"])
+    ids = customer_ids_for_rows(mongo_client[mongo_db_name], [row])
+    doc = build_invoice_doc(row, ids)
+    old_id = doc.get("oldID")
     number = doc.get("number")
 
-    if not number:
-        progress.secho("invoice missing number; skipping", fg="yellow")
+    if old_id is None:
+        progress.secho("invoice missing oldID; skipping", fg="yellow")
         return
 
-    journal_docs = journals_by_invoice.get(pg_invoice_id, [])
+    journal_docs = journals_by_invoice.get(int(old_id), [])
 
-    doc["updatedAt"] = datetime.now(timezone.utc)
 
     if dry_run:
-        details = load_invoice_details(pg_conn, pg_invoice_id, verbose=verbose)
+        details = load_invoice_details(pg_conn, old_id, verbose=verbose)
         detail_count = len(details)
         barcode_count = sum(len(d.get("barcodes", [])) for d in details)
 
         if verbose:
             progress.secho(
-                f"[dry-run] Would upsert invoice pg={pg_invoice_id}, number={number}",
+                f"[dry-run] Would upsert invoice oldID={old_id}, number={number}",
                 fg="yellow",
             )
             progress.secho(
@@ -329,22 +327,15 @@ def _process_single_invoice(
     with mongo_client.start_session() as session:
 
         def txn_ops(sess):
-            match = invoice_match_filter(doc)
             result = invoices_coll.update_one(
-                match,
+                {"$or": [{"legacyInvoiceId": old_id}, {"oldID": old_id}]},
                 {
                     "$set": doc,
                     "$unset": {
-                        "oldID": "",
-                        "driver": "",
                         "user": "",
+                        "driver": "",
+                        "employee": "",
                         "invoice_details": "",
-                        "receivers": "",
-                        "address": "",
-                        "phone1": "",
-                        "phone2": "",
-                        "userName": "",
-                        "fullName": "",
                     },
                 },
                 upsert=True,
@@ -356,13 +347,13 @@ def _process_single_invoice(
                 inserted = True
             else:
                 existing = invoices_coll.find_one(
-                    match,
+                    {"$or": [{"legacyInvoiceId": old_id}, {"oldID": old_id}]},
                     {"_id": 1},
                     session=sess,
                 )
                 if not existing:
                     raise RuntimeError(
-                        f"Invoice number={number} not found after upsert."
+                        f"Invoice oldID={old_id} not found after upsert."
                     )
                 invoice_id = existing["_id"]
                 inserted = False
@@ -370,7 +361,7 @@ def _process_single_invoice(
             if verbose:
                 action = "inserted" if inserted else "updated"
                 progress.secho(
-                    f"[invoice] Header {action}: _id={invoice_id}, number={number}",
+                    f"[invoice] Header {action}: _id={invoice_id}, oldID={old_id}",
                     fg="blue",
                 )
 
@@ -378,25 +369,18 @@ def _process_single_invoice(
                 pg_conn=pg_conn,
                 mongo_client=mongo_client,
                 mongo_db_name=mongo_db_name,
-                invoice_old_id=pg_invoice_id,
+                invoice_old_id=old_id,
                 invoice_id=invoice_id,
-                invoice_number=number or "",
                 session=sess,
                 verbose=verbose,
             )
 
             upsert_invoice_journals(
-                pg_conn,
                 mongo_client,
                 mongo_db_name,
                 invoice_id,
                 journal_docs,
-                invoice_number=number or "",
-                invoice_cost=doc.get("cost") or 0.0,
-                invoice_payment=doc.get("payment") or 0.0,
-                invoice_balance=doc.get("balance") or 0.0,
-                invoice_discount=doc.get("discount") or 0.0,
-                invoice_surcharge=doc.get("surcharge") or 0.0,
+                invoice_doc=doc,
                 session=sess,
                 verbose=verbose,
             )
@@ -405,17 +389,19 @@ def _process_single_invoice(
             session.with_transaction(txn_ops)
             if verbose:
                 progress.secho(
-                    f"[ok] Invoice number={number} fully committed "
+                    f"[ok] Invoice oldID={old_id} fully committed "
                     f"(header + details + {len(journal_docs)} journal(s))",
                     fg="green",
                 )
         except PyMongoError as exc:
             click.secho(
-                f"❌ MongoDB error migrating invoice number={number}: {exc}",
+                f"❌ MongoDB error migrating invoice oldID={old_id}: {exc}",
                 fg="red",
             )
+            raise
         except Exception as exc:
             click.secho(
-                f"❌ Unexpected error migrating invoice number={number}: {exc}",
+                f"❌ Unexpected error migrating invoice oldID={old_id}: {exc}",
                 fg="red",
             )
+            raise

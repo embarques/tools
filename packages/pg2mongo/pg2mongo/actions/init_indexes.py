@@ -40,65 +40,15 @@ def init_indexes_cmd(ctx: click.Context, verbose: int):
         if verbose and created:
             click.secho(f"[counters] Created {created} new counter(s)", fg="cyan")
 
-        # Touch collections that should exist without indexes
-        for name in (cols.ACTIVITY_LOGS, cols.INVOICE_DETAILS, cols.JOURNALS):
-            db[name].insert_one({"createdAt": datetime.now(timezone.utc)})
-            db[name].delete_many({})  # leave them empty
+        # Collection setup must preserve existing imported documents.
+        from pg2mongo.admin import _create_collection_if_missing
+        for name in (cols.ACTIVITY_LOGS, cols.INVOICE_DETAILS, cols.JOURNALS, cols.BARCODES):
+            _create_collection_if_missing(db, name)
 
         click.secho(f"Initializing indexes on db={settings.mongo.db}", fg="cyan")
 
-        # Branches
-        create_unique_index(db, cols.BRANCHES, {"name": 1})
-
-        # Customers
-        create_unique_index(db, cols.CUSTOMERS, {"name": 1, "phones.number": 1})
-
-        # Invoices
-        create_unique_index(db, cols.INVOICES, {"number": 1})
-
-        # Journals (natural key from Postgres general_journal.id)
-        create_unique_index(
-            db,
-            cols.JOURNALS,
-            {
-                "transactionId": 1,
-                "refNumber": 1,
-                "incomeStatement._id": 1,
-                "invoice._id": 1,
-                "accounts._id": 1,
-            },
-        )
-
-        # Users
-        create_unique_index(db, cols.USERS, {"uid": 1})
-
-        # Containers
-        create_unique_index(db, cols.CONTAINERS, {"name": 1})
-
-        # Accounts
-        create_unique_index(db, cols.ACCOUNTS, {"name": 1})
-
-        # Income statements
-        create_unique_index(db, cols.INCOME_STATEMENTS, {"date": 1, "branch.code": 1})
-
-        # Roles
-        create_unique_index(db, cols.ROLES, {"name": 1})
-
-        # Permissions
-        create_unique_index(db, cols.PERMISSIONS, {"name": 1})
-
-        # Cities
-        create_unique_index(db, cols.CITIES, {"name": 1})
-
-        # Invoice line-item catalog (lookup)
-        create_unique_index(db, cols.INVOICE_DESCRIPTIONS, {"name": 1})
-
-        # Pickups (unique by date + sender.name + primary address line)
-        create_unique_index(
-            db,
-            cols.PICKUPS,
-            {"date": 1, "sender.name": 1, "sender.address.address1": 1},
-        )
+        from pg2mongo.admin import ensure_business_indexes
+        ensure_business_indexes(db)
 
         click.secho("✅ Mongo index initialization complete.", fg="green")
 

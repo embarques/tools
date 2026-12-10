@@ -14,9 +14,7 @@ from pg2mongo.transfer.common import (
     close_connections_safe,
 )
 from pg2mongo.transfer.progress import TransferProgress, count_sql_rows
-from pg2mongo.builders.contacts import primary_phone_number
 from pg2mongo.builders.customer_build import build_customer_doc
-from pg2mongo.match_keys import customer_match_filter
 
 
 _BATCH_SIZE = 500
@@ -39,6 +37,7 @@ SELECT c.id,
        c."address.address1",
        c."address.apt",
        c."time_created",
+       c.time_modified,
        c."created_by_id",
        c."address.address2",
        c."address.city",
@@ -129,12 +128,12 @@ def customer_cmd(
                     if limit and progress.current >= limit:
                         break
 
-                    pg_id = int(row["id"])
                     doc = build_customer_doc(row)
-                    hint = f"pg={pg_id} name={doc.get('name')}"
+                    hint = f"oldID={doc.get('oldID')} name={doc.get('name')}"
                     if verbosity >= 2:
                         branch = doc.get("branch") or {}
-                        primary_phone = primary_phone_number(doc.get("phones") or [])
+                        phones = doc.get("phones") or []
+                        primary_phone = phones[0].get("number", "") if phones else ""
                         hint += (
                             f" type={doc.get('customerType')} "
                             f"phone={primary_phone} branch={branch.get('code', '')}"
@@ -187,12 +186,12 @@ def _flush_customer_batch(
     progress: TransferProgress | None = None,
 ):
     """
-    Upsert customers by natural key (Postgres id is used only in-process, not stored).
+    Upsert customers by oldID.
     """
     if dry_run:
         if verbose:
             for doc in batch:
-                msg = f"[dry-run] Would upsert customer name={doc.get('name')}"
+                msg = f"[dry-run] Would upsert customer oldID={doc.get('oldID')} name={doc.get('name')}"
                 if progress:
                     progress.secho(msg, fg="yellow")
                 else:
@@ -208,27 +207,27 @@ def _flush_customer_batch(
     from pymongo import UpdateOne
 
     for doc in batch:
-        match = customer_match_filter(doc)
-        if not doc.get("name"):
-            click.secho("[warn] customer missing name; skipping", fg="yellow")
+        old_id = doc.get("oldID")
+        if old_id is None:
+            click.secho(
+                "[warn] customer missing oldID; skipping", fg="yellow"
+            )
             continue
 
         # Always update updatedAt on write
         from datetime import datetime, timezone
 
-        doc["updatedAt"] = datetime.now(timezone.utc)
 
         requests.append(
             UpdateOne(
-                match,
+                {"$or": [{"legacyCustomerId": old_id}, {"oldID": old_id}]},
                 {
                     "$set": doc,
                     "$unset": {
-                        "oldID": "",
-                        "address": "",
                         "phone1": "",
                         "phone2": "",
                         "createdByID": "",
+                        "address": "",
                     },
                 },
                 upsert=True,
@@ -252,3 +251,4 @@ def _flush_customer_batch(
     except PyMongoError as exc:
         click.secho("❌ Error during customer bulk_write:", fg="red", bold=True)
         click.secho(str(exc), fg="red")
+        raise

@@ -30,7 +30,7 @@ SELECT
     time_modified
 FROM container
 WHERE time_modified BETWEEN SYMMETRIC %s AND %s
-ORDER BY id
+ORDER BY time_modified ASC, id ASC
 """
 
 

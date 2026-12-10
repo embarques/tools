@@ -12,6 +12,7 @@ import click
 from bson.objectid import ObjectId
 
 from pg2mongo import collections as cols
+from pg2mongo.contract import checked, validate_document
 from pg2mongo.utils import to_float, pg_row_to_dict
 
 
@@ -34,6 +35,7 @@ def _safe_int(value) -> int:
 # ----------------------------------------------------------------------
 
 
+@checked("detail")
 def build_invoice_detail_doc(detail_id: int, rec: Dict[str, Any]) -> Dict[str, Any]:
     """
     Build a clean invoice detail MongoDB document from a Postgres row dict.
@@ -42,10 +44,11 @@ def build_invoice_detail_doc(detail_id: int, rec: Dict[str, Any]) -> Dict[str, A
 
     doc: Dict[str, Any] = {
         "_id": ObjectId(),
+        "oldID": detail_id,
+        "legacyDetailId": detail_id,
         "name": rec.get("description") or "",
-        "description": rec.get("description") or "",
-        "quantity": rec.get("quantity"),
-        "labels": rec.get("labels"),
+        "quantity": to_float(rec.get("quantity")) or 0.0,
+        "labels": int(rec.get("labels") or 0),
         "price": to_float(rec.get("price")),
         "total": to_float(rec.get("amount")),
         "createdAt": now,
@@ -56,6 +59,7 @@ def build_invoice_detail_doc(detail_id: int, rec: Dict[str, Any]) -> Dict[str, A
     return doc
 
 
+@checked("barcode")
 def build_barcode_doc(rec: Dict[str, Any]) -> Dict[str, Any] | None:
     """
     Build a clean barcode subdocument from a Postgres row dict.
@@ -72,6 +76,7 @@ def build_barcode_doc(rec: Dict[str, Any]) -> Dict[str, Any] | None:
 
     barcode: Dict[str, Any] = {
         "number": number,
+        "barcodeId": ObjectId(),
     }
 
     # gen_num / id → barcode _id (column name varies by Postgres view version)
@@ -235,8 +240,6 @@ def add_invoice_details(
     mongo_db_name: str,
     invoice_old_id: int,
     invoice_id: ObjectId,
-    *,
-    invoice_number: str = "",
     session=None,
     verbose: bool = False,
 ) -> List[Dict[str, Any]]:
@@ -245,7 +248,7 @@ def add_invoice_details(
 
     Steps:
       1. Load invoice details + barcodes from Postgres.
-      2. Attach invoice reference (Mongo id + oldID) to each detail.
+      2. Attach the canonical invoice ObjectID reference to each detail.
       3. Insert detail documents into invoice_details collection.
       4. Update the invoice document with an array of detail references.
 
@@ -260,11 +263,34 @@ def add_invoice_details(
     # 1) Load detail docs from Postgres
     details = load_invoice_details(pg_conn, invoice_old_id, verbose=verbose)
 
-    # Remove previously synced details so re-runs replace rather than duplicate
-    inv_details_collection.delete_many(
-        {"invoice._id": invoice_id},
-        session=session,
-    )
+    # Keep existing IDs on retries and repeat imports (including old importer rows).
+    ownership = {"$or": [{"invoice.id": invoice_id}, {"invoice._id": invoice_id}]}
+    existing = {item.get("legacyDetailId", item.get("oldID")): item
+                for item in inv_details_collection.find(ownership, session=session)}
+    for detail in details:
+        previous = existing.get(detail["legacyDetailId"])
+        if previous:
+            detail["_id"] = previous["_id"]
+            detail["createdAt"] = previous.get("createdAt") or detail["createdAt"]
+        prior_barcodes = {item.get("_id", item.get("id")): item
+                          for item in (previous or {}).get("barcodes", [])}
+        for barcode in detail["barcodes"]:
+            prior = prior_barcodes.get(barcode.get("_id"), {})
+            if isinstance(prior.get("barcodeId"), ObjectId):
+                barcode["barcodeId"] = prior["barcodeId"]
+            barcode["invoice"] = {"_id": invoice_id}
+    # Validate the complete linked batch before performing any deletes or inserts.
+    for detail in details:
+        detail["invoice"] = {"_id": invoice_id}
+        validate_document("detail", detail)
+        for barcode in detail["barcodes"]:
+            if not barcode.get("_id"):
+                raise ValueError("Imported barcode is missing its numeric source ID")
+            validate_document("barcode", barcode)
+    inv_details_collection.delete_many(ownership, session=session)
+    barcode_collection = db[cols.BARCODES]
+    # Delete only labels owned by this invoice, in the same transaction.
+    barcode_collection.delete_many({"invoice._id": invoice_id}, session=session)
 
     # If no details, still ensure invoice has an empty array
     if not details:
@@ -282,11 +308,10 @@ def add_invoice_details(
         )
         return []
 
-    # 2) Attach invoice reference to each detail (Invoice embed uses bson _id)
+    # 2) Attach invoice reference to each detail
     for d in details:
         d["invoice"] = {
             "_id": invoice_id,
-            "number": invoice_number,
         }
 
     if verbose:
@@ -295,6 +320,15 @@ def add_invoice_details(
             f"{cols.qualified(mongo_db_name, cols.INVOICE_DETAILS)} for oldID={invoice_old_id}",
             fg="blue",
         )
+
+    for detail in details:
+        validate_document("detail", detail)
+        for barcode in detail["barcodes"]:
+            if not barcode.get("_id"):
+                raise ValueError("Imported barcode is missing its numeric source ID")
+            validate_document("barcode", barcode)
+            # An ID owned by a different invoice must fail rather than be reassigned.
+            barcode_collection.insert_one(barcode, session=session)
 
     # 3) Insert details into invoice_details collection
     insert_result = inv_details_collection.insert_many(

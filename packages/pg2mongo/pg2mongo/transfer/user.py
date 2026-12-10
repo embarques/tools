@@ -17,14 +17,18 @@ USER_SQL = """
 SELECT
     u.id,
     u.username,
+    u.email,
+    u.is_active,
     u.first_name AS full_name,
     u.date_joined AS time_created,
     COALESCE(p.register_key, ''::character varying) AS register_key,
     COALESCE(p.temp_key, ''::character varying)     AS temp_key,
-    COALESCE(p.branch_id, 0)                        AS branch_id
+    COALESCE(p.branch_id, 0)                        AS branch_id,
+    COALESCE(b.name, '') AS branch_name
 FROM auth_user u
 LEFT JOIN user_profile p
     ON p.user_id = u."id"
+LEFT JOIN branch b ON b.id = p.branch_id
 ORDER BY u.id
 """
 
@@ -51,9 +55,6 @@ def user_cmd(
 ):
     """
     Transfer user records from Postgres → MongoDB (users collection).
-
-    Insert-only: adds users that are missing in Mongo by Postgres id. Existing
-    users are never updated or removed.
     """
     verbose = resolve_verbose(ctx, verbose)
     settings = resolve_settings_from_ctx(ctx, verbose=verbose)
@@ -99,13 +100,13 @@ def user_cmd(
         )
         progress.announce()
 
-        # 3) Build insert-only operations (skip existing users)
+        # 3) Build bulk upsert operations
         ops: list[UpdateOne] = []
         with progress:
             for row in rows:
                 doc = build_user_doc(row)
                 branch = doc.get("branch") or {}
-                hint = f"id={doc.get('_id')} userName={doc.get('userName')}"
+                hint = f"id={doc.get('_id')} userName={doc.get('name')}"
                 if progress.enabled(2):
                     hint += f" branch={branch.get('code', '')} active={doc.get('active')}"
                 progress.step(hint, emit=verbose)
@@ -117,9 +118,8 @@ def user_cmd(
 
         if dry_run:
             click.secho(
-                f"[DRY-RUN] would insert up to {len(ops)} new users into "
-                f"{cols.qualified(settings.mongo.db, cols.USERS)} "
-                f"(existing users unchanged)",
+                f"[DRY-RUN] would upsert {len(ops)} documents into "
+                f"{cols.qualified(settings.mongo.db, cols.USERS)}",
                 fg="yellow",
             )
             return
@@ -127,14 +127,12 @@ def user_cmd(
         # 4) Execute bulk_write
         result = coll.bulk_write(ops, ordered=False)
 
-        inserted = len(result.upserted_ids)
-        skipped = result.matched_count
-
         click.secho(
             (
-                f"[users] Insert complete → "
-                f"inserted={inserted}, "
-                f"skipped_existing={skipped}"
+                f"[users] Upsert complete → "
+                f"matched={result.matched_count}, "
+                f"modified={result.modified_count}, "
+                f"upserted={len(result.upserted_ids)}"
             ),
             fg="green",
         )

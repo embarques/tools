@@ -7,6 +7,7 @@ def test_build_pickup_doc_uses_transaction_address_snapshots():
     ts = datetime(2026, 6, 10, 8, 0, tzinfo=timezone.utc)
     doc = build_pickup_doc(
         {
+            "id": 42,
             "pickup_date": ts,
             "pickup_created": ts,
             "pickup_modified": ts,

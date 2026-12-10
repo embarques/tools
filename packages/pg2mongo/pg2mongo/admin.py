@@ -38,20 +38,13 @@ def create_unique_index(db: Database, collection_name: str, keys: List[Tuple[str
 
 
 def ensure_business_indexes(db: Database, *, drop_existing: bool = False) -> None:
-    create_unique_index(db, cols.BRANCHES, [("name", ASCENDING)], drop_existing=drop_existing)
-    create_unique_index(db, cols.CUSTOMERS, [("name", ASCENDING), ("phones.number", ASCENDING)], drop_existing=drop_existing)
-    create_unique_index(db, cols.INVOICES, [("number", ASCENDING)], drop_existing=drop_existing)
-    create_unique_index(db, cols.USERS, [("uid", ASCENDING)], drop_existing=drop_existing)
-    create_unique_index(db, cols.CONTAINERS, [("name", ASCENDING)], drop_existing=drop_existing)
-    create_unique_index(db, cols.ACCOUNTS, [("name", ASCENDING)], drop_existing=drop_existing)
-    create_unique_index(db, cols.INCOME_STATEMENTS, [("date", ASCENDING), ("branch.code", ASCENDING)], drop_existing=drop_existing)
-    create_unique_index(db, cols.ROLES, [("name", ASCENDING)], drop_existing=drop_existing)
-    create_unique_index(db, cols.PERMISSIONS, [("name", ASCENDING)], drop_existing=drop_existing)
-    create_unique_index(db, cols.CITIES, [("name", ASCENDING)], drop_existing=drop_existing)
-    create_unique_index(db, cols.INVOICE_DESCRIPTIONS, [("name", ASCENDING)], drop_existing=drop_existing)
-    create_unique_index(db, cols.PICKUPS, [("date", ASCENDING), ("sender.name", ASCENDING), ("sender.address.address1", ASCENDING)], drop_existing=drop_existing)
-
-    for cname in (cols.ACTIVITY_LOGS, cols.INVOICE_DETAILS, cols.JOURNALS, cols.COUNTERS):
+    if drop_existing:
+        raise ValueError("Index replacement is managed by emsys-cli db migrate; --drop-existing is disabled")
+    # Do not impose historical uniqueness rules (customer name/phone, pickup address,
+    # userName, or closeout date) that the current application does not require.
+    for cname in (cols.CUSTOMERS, cols.INVOICES, cols.PICKUPS):
+        db[cname].create_index([("oldID", ASCENDING)], name="idx_pg2mongo_old_id")
+    for cname in (cols.ACTIVITY_LOGS, cols.INVOICE_DETAILS, cols.JOURNALS, cols.BARCODES, cols.COUNTERS):
         _create_collection_if_missing(db, cname)
 
 

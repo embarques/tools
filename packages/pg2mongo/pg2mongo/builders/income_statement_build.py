@@ -1,103 +1,71 @@
 from __future__ import annotations
 
-from typing import Any, Dict
+from pg2mongo.contract import checked
 
-from pg2mongo.builders.embedded import (
-    branch_dto,
-    container_snapshot,
-    delivery_snapshot,
-    user_snapshot,
-)
+from typing import Any, Dict, Optional
+
 from pg2mongo.utils import decimal_to_float, to_utc
 
 
-def _zero_summary_defaults() -> Dict[str, float]:
-    """IncomeStatement Total bson keys (json names differ for some fields)."""
-    return {
-        "invoices": 0.0,
-        "receipts": 0.0,
-        "invoicePayments": 0.0,
-        "receiptPayments": 0.0,
-        "otherIncomes": 0.0,
-        "cash": 0.0,
-        "deposits": 0.0,
-        "checks": 0.0,
-        "zelle": 0.0,
-        "creditCard": 0.0,
-        "expenses": 0.0,
-        "accountReceivables": 0.0,
-        "discounts": 0.0,
-        "accountsTransfer": 0.0,
-        "loans": 0.0,
-        "income": 0.0,
-        "general": 0.0,
-        "cashNet": 0.0,
-        "netIncome": 0.0,
-    }
+def _optional_ref(
+    entity_id: Any,
+    name: str | None = None,
+) -> Optional[Dict[str, Any]]:
+    ref_id = int(entity_id or 0)
+    if ref_id <= 0:
+        return None
+    ref: Dict[str, Any] = {"_id": ref_id}
+    if name:
+        ref["name"] = name
+    return ref
 
 
-def _normalize_status(raw: Any) -> str:
-    value = str(raw or "").strip().lower()
-    if value in {"open", "closing", "closed"}:
-        return value
-    return value
-
-
+@checked("income_statement")
 def build_income_statement_doc(row: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Map a Postgres ``income_statement`` row to MongoDB.
+    Map a Postgres ``income_statement`` row (with optional joins) to MongoDB.
 
-    Mongo ``_id`` is the Postgres ``income_statement.id`` (uint32).
+    Mongo ``_id`` is the Postgres ``income_statement.id`` (numeric), matching the
+    legacy Go importer and ``journal.incomeStatement._id`` references.
     """
-    summary = _zero_summary_defaults()
-    summary.update(
-        {
-            "invoices": decimal_to_float(row.get("invoice_total")),
-            "receipts": decimal_to_float(row.get("receipt_total")),
-            "otherIncomes": decimal_to_float(row.get("other_incomes")),
-            "expenses": decimal_to_float(row.get("expenses")),
-            "accountReceivables": decimal_to_float(row.get("account_receivable")),
-            "discounts": decimal_to_float(row.get("discounts")),
-            "accountsTransfer": decimal_to_float(row.get("accounts_transfer")),
-            "loans": decimal_to_float(row.get("loans")),
-        }
-    )
+    branch_id = int(row.get("branch_id") or 0)
+    branch: Dict[str, Any] = {"_id": branch_id}
+    if row.get("branch_code"):
+        branch["code"] = row["branch_code"]
+    if row.get("branch_name"):
+        branch["name"] = row["branch_name"]
 
     doc: Dict[str, Any] = {
         "_id": int(row["id"]),
         "date": to_utc(row.get("stmt_date")),
-        "branch": branch_dto(
-            row.get("branch_id"),
-            name=row.get("branch_name") or "",
-            code=row.get("branch_code") or "",
-        ),
-        "rate": decimal_to_float(row.get("rate")),
+        "branch": branch,
+        "rate": decimal_to_float(row.get("rate") or 0),
         "currency": row.get("currency") or "",
-        "status": _normalize_status(row.get("state")),
-        "summaryTotal": summary,
+        "status": (row.get("state") or "open").lower(),
+        "summaryTotal": {
+            "invoices": decimal_to_float(row.get("invoice_total") or 0),
+            "receipts": decimal_to_float(row.get("receipt_total") or 0),
+            "otherIncomes": decimal_to_float(row.get("other_incomes") or 0),
+            "expenses": decimal_to_float(row.get("expenses") or 0),
+            "accountReceivables": decimal_to_float(row.get("account_receivable") or 0),
+            "discounts": decimal_to_float(row.get("discounts") or 0),
+            # Current API BSON spelling
+            "accountsTransfer": decimal_to_float(row.get("accounts_transfer") or 0),
+            "loans": decimal_to_float(row.get("loans") or 0),
+        },
         "createdAt": to_utc(row.get("time_created")),
         "updatedAt": to_utc(row.get("time_modified")),
     }
 
-    created_by = user_snapshot(
-        row.get("supervisor_id"),
-        name=row.get("supervisor_name") or "",
-    )
-    if created_by.get("_id", 0) > 0:
-        doc["createdBy"] = created_by
-
-    container = container_snapshot(
+    container = _optional_ref(
         row.get("container_id"),
-        name=row.get("container_designation") or "",
+        row.get("container_designation"),
     )
-    if container.get("_id", 0) > 0:
+    if container:
         doc["container"] = container
 
-    delivery_id = int(row.get("delivery_id") or 0)
-    if delivery_id > 0:
-        doc["delivery"] = delivery_snapshot(
-            delivery_id,
-            name=row.get("delivery_number") or "",
-        )
+    delivery = _optional_ref(row.get("delivery_id"), row.get("delivery_number"))
+    if delivery:
+        doc["delivery"] = delivery
 
     return doc
