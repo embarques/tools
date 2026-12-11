@@ -5,8 +5,7 @@ Follow these steps in order. Example: migrate **Example Shipping**, importing
 Start with a copied PostgreSQL database and an empty MongoDB tenant on a replica set.
 
 Run these commands in Bash (available on macOS and Ubuntu; use Git Bash on Windows,
-or install Bash on another OS). Install Python 3.10+, Rust/Cargo and Go matching the API's
-`go.mod`. If your Python 3 command is `python` rather than `python3`, use that name
+or install Bash on another OS). Install Python 3.10+ and Rust/Cargo. If your Python 3 command is `python` rather than `python3`, use that name
 in Step 1. The command-line tools must be available through `PATH`.
 
 1. **Install the import tool**
@@ -24,69 +23,44 @@ in Step 1. The command-line tools must be available through `PATH`.
 
    Use the importer version containing PR #3 or its merged changes.
 
-2. **Build and install the executables**
+2. **Install and sign in to the Rust CLI**
 
-   The default installation directory is `/opt/emsys/bin` on macOS and Ubuntu.
-   To override it, set `EMSYS_BIN` to your chosen directory before these commands.
-
-   From the standalone **Rust `emsys-cli` repository**:
+   From the standalone `emsys-cli` repository:
 
    ```sh
-   EMSYS_BIN="${EMSYS_BIN:-/opt/emsys/bin}"
-   cargo build --release --locked
-   sudo install -d "$EMSYS_BIN"
-   sudo install -m 755 target/release/emsys-cli "$EMSYS_BIN/emsys-cli"
-   ```
-
-   From the **Go API repository**, install its database administration commands
-   separately as `emsys-admin`:
-
-   ```sh
-   EMSYS_BIN="${EMSYS_BIN:-/opt/emsys/bin}"
-   go build -o emsys-admin ./cmd/cli
-   sudo install -d "$EMSYS_BIN"
-   sudo install -m 755 emsys-admin "$EMSYS_BIN/emsys-admin"
-   ```
-
-   Add the installation directory to PATH once in your shell configuration:
-
-   ```sh
+   ./scripts/install.sh
    export PATH="/opt/emsys/bin:$PATH"
-   ```
-
-   Use your override directory instead if you changed the destination. Open a new
-   terminal and verify:
-
-   ```sh
    emsys-cli --help
-   emsys-admin --help
    ```
 
-   Build as your normal user; `sudo` is used only to install the executables.
-   On Windows, install the built `.exe` files into your chosen program directory
-   and add that directory to the system PATH; the migration commands are unchanged.
+   The default destination is `/opt/emsys/bin`. To choose another directory, use
+   `./scripts/install.sh --bin-dir /your/bin` and put that directory in PATH.
+   Build runs as your normal user; only installation needs sudo if necessary.
 
-   Configure the **API repository's** private `.env` with your MongoDB connection,
-   company registry database and Firebase administration credentials. API and
-   importer must use the same MongoDB server; keep registry and company databases
-   separate. Run the administrative commands from the API directory:
+   Configure your API/Firebase client connection and sign in:
 
    ```sh
-   export APP_ENV=development
+   export EMSYS_API_URL='https://YOUR_API_HOST'
+   export FIREBASE_WEB_API_KEY='YOUR_FIREBASE_WEB_API_KEY'
+   export FIREBASE_PROJECT_ID='YOUR_FIREBASE_PROJECT_ID'
+   emsys-cli auth login
+   emsys-cli db ping
    ```
 
-   For production administration, use your deployment environment with
-   `APP_ENV=production`; configuration comes from environment variables, not `.env`.
-
-   The Rust client separately uses `EMSYS_API_URL`, `FIREBASE_WEB_API_KEY` and
-   `FIREBASE_PROJECT_ID`. It does not connect to MongoDB or use service-account keys.
+   Use a platform operator account. A trusted Firebase project administrator must
+   grant its `emsysOperations` claims for `db.ping`, `tenant.create`, `db.migrate`,
+   `user.create` and `user.sync-firebase`. Ordinary tenant Administrator roles do
+   not grant company/database provisioning. The matching onboarding API must be
+   deployed first. Use the [Rust onboarding commands](https://github.com/embarques/emsys-cli/pull/1)
+   with the [matching API operations](https://github.com/embarques/emsys-api/pull/443),
+   or their merged versions. No Go installation or separate admin executable is needed.
 
 3. **Create the company**
 
-   In the API terminal:
+   In the CLI terminal:
 
    ```sh
-   emsys-admin tenant create --name 'Example Shipping' --db-name example_shipping
+   emsys-cli tenant create --name 'Example Shipping' --db-name example_shipping
    ```
 
    This creates the company, permissions, roles, accounts, statuses and indexes.
@@ -175,11 +149,11 @@ in Step 1. The command-line tools must be available through `PATH`.
    pg2mongo -c "$MIGRATION_CONFIG" check-target --models-only
    ```
 
-   In the API terminal, replace the ObjectID with the value from Step 3:
+   In the CLI terminal, replace the ObjectID with the value from Step 3:
 
    ```sh
    export COMPANY_ID='YOUR_COMPANY_OBJECTID'
-   emsys-admin db migrate --company "$COMPANY_ID"
+   emsys-cli db migrate --company "$COMPANY_ID"
    ```
 
    Compare invoice counts, payments and balances with the source for the same selected
@@ -191,22 +165,18 @@ in Step 1. The command-line tools must be available through `PATH`.
    Replace branch `1` with the correct imported branch ID:
 
    ```sh
-   emsys-admin user create --company "$COMPANY_ID" --uid 'FIREBASE_UID' --email 'admin@example.com' --role-name Administrador --branch-id 1
+   emsys-cli user create --company "$COMPANY_ID" --uid 'FIREBASE_UID' --email 'admin@example.com' --role-name Administrador --branch-id 1
    ```
 
    If the tenant user was created but Firebase linking failed, recover it with:
 
    ```sh
-   emsys-admin user sync-firebase --company "$COMPANY_ID" --uid 'FIREBASE_UID'
+   emsys-cli user sync-firebase --company "$COMPANY_ID" --uid 'FIREBASE_UID'
    ```
 
-   Restart/reload the API using your normal deployment procedure, then log in to
-   the portal. To sign into the Rust CLI after configuring its client environment:
-
-   ```sh
-   emsys-cli auth login
-   emsys-cli auth status
-   ```
+   Log in to the portal with the newly provisioned administrator.
+   The API updates the company registry cache after provisioning.
+   Keep the platform operator account separate from ordinary staff accounts.
 
 9. **Link the administrator to an employee**
 
