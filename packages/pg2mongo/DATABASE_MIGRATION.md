@@ -4,6 +4,11 @@ Follow these steps in order. Example: migrate **Example Shipping**, importing
 **2022 through 2025**. Replace the example names, paths, dates and credentials.
 Start with a copied PostgreSQL database and an empty MongoDB tenant on a replica set.
 
+Run these commands in Bash (available on macOS and Ubuntu; use Git Bash on Windows,
+or install Bash on another OS). Install Python 3.10+ and Go matching the API's
+`go.mod`. If your Python 3 command is `python` rather than `python3`, use that name
+in Step 1. Both command-line tools must be available through `PATH`.
+
 1. **Install the import tool**
 
    From the tools repository:
@@ -11,7 +16,7 @@ Start with a copied PostgreSQL database and an empty MongoDB tenant on a replica
    ```sh
    cd packages/pg2mongo
    python3 -m venv .venv
-   source .venv/bin/activate
+   source .venv/bin/activate  # Windows Git Bash: source .venv/Scripts/activate
    python -m pip install -e '.[test]'
    export EMSYS_API_PATH='/absolute/path/to/emsys-api'
    pg2mongo check-models
@@ -19,14 +24,22 @@ Start with a copied PostgreSQL database and an empty MongoDB tenant on a replica
 
    Use the importer version containing PR #3 or its merged changes.
 
-2. **Build the API command-line tool**
+2. **Install `emsys-cli` on your PATH**
 
    In a second terminal, from the API repository:
 
    ```sh
-   go build -o /tmp/emsys-cli ./cmd/cli
+   export EMSYS_BIN="$HOME/.local/bin"
+   mkdir -p "$EMSYS_BIN"
+   go build -o "$EMSYS_BIN/emsys-cli$(go env GOEXE)" ./cmd/cli
+   export PATH="$EMSYS_BIN:$PATH"
+   emsys-cli --help
    export APP_ENV=development
    ```
+
+   Keep this bin directory in your user PATH permanently using your shell startup
+   file or OS environment settings. `go env GOEXE` adds `.exe` on Windows; the
+   migration commands below are always `emsys-cli`, with no executable path.
 
    Configure the API's normal private `.env` file with your MongoDB connection,
    company registry database and Firebase credentials. The API and importer must use
@@ -39,7 +52,7 @@ Start with a copied PostgreSQL database and an empty MongoDB tenant on a replica
    In the API terminal:
 
    ```sh
-   /tmp/emsys-cli tenant create --name 'Example Shipping' --db-name example_shipping
+   emsys-cli tenant create --name 'Example Shipping' --db-name example_shipping
    ```
 
    This creates the company, permissions, roles, accounts, statuses and indexes.
@@ -47,7 +60,12 @@ Start with a copied PostgreSQL database and an empty MongoDB tenant on a replica
 
 4. **Create the import configuration**
 
-   Save this as a private file outside Git, for example `/tmp/company-migration.toml`:
+   Save this as a private file outside Git, for example
+   `$HOME/.config/emsys/company-migration.toml`. Create the folder first:
+
+   ```sh
+   mkdir -p "$HOME/.config/emsys"
+   ```
 
    ```toml
    [postgres]
@@ -76,7 +94,7 @@ Start with a copied PostgreSQL database and an empty MongoDB tenant on a replica
    Back in the tools terminal:
 
    ```sh
-   export MIGRATION_CONFIG='/tmp/company-migration.toml'
+   export MIGRATION_CONFIG="$HOME/.config/emsys/company-migration.toml"
    export START_DATE='2022-01-01'
    export END_DATE='2025-12-31'
 
@@ -127,7 +145,7 @@ Start with a copied PostgreSQL database and an empty MongoDB tenant on a replica
 
    ```sh
    export COMPANY_ID='YOUR_COMPANY_OBJECTID'
-   /tmp/emsys-cli db migrate --company "$COMPANY_ID"
+   emsys-cli db migrate --company "$COMPANY_ID"
    ```
 
    Compare invoice counts, payments and balances with the source for the same selected
@@ -139,13 +157,13 @@ Start with a copied PostgreSQL database and an empty MongoDB tenant on a replica
    Replace branch `1` with the correct imported branch ID:
 
    ```sh
-   /tmp/emsys-cli user create --company "$COMPANY_ID" --uid 'FIREBASE_UID' --email 'admin@example.com' --role-name Administrador --branch-id 1
+   emsys-cli user create --company "$COMPANY_ID" --uid 'FIREBASE_UID' --email 'admin@example.com' --role-name Administrador --branch-id 1
    ```
 
    If the tenant user was created but Firebase linking failed, recover it with:
 
    ```sh
-   /tmp/emsys-cli user sync-firebase --company "$COMPANY_ID" --uid 'FIREBASE_UID'
+   emsys-cli user sync-firebase --company "$COMPANY_ID" --uid 'FIREBASE_UID'
    ```
 
    Restart/reload the API using your normal deployment procedure, then log in.
