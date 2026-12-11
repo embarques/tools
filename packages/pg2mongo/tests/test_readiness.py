@@ -97,16 +97,24 @@ def test_source_audit_exits_nonzero_for_excluded_rows(monkeypatch):
 def test_journal_state_is_initial_only_and_bank_approvals_are_not_invented():
     from pg2mongo.builders.journal_sync import upsert_invoice_journals
     from bson import ObjectId
-    common = {'transaction_id': 1, 'payment_method_payment_type': 'CHECK', 'transaction_type_description': 'PAYMENT'}
+    from datetime import datetime, timezone
+    common = {'trans_date': datetime(2020, 1, 1, tzinfo=timezone.utc), 'transaction_id': 1, 'payment_method_payment_type': 'CHECK', 'transaction_type_description': 'PAYMENT'}
     docs = build_journal_transactions([dict(common, id=1, account_chart_id=1, debit=1),
                                        dict(common, id=2, account_chart_id=2, credit=1)])
     client = MagicMock()
-    upsert_invoice_journals(client, 'fixture', ObjectId(), docs)
+    collections = {name: MagicMock() for name in ('journals', 'accounts', 'branches')}
+    client['fixture'].__getitem__.side_effect = collections.__getitem__
+    collections['accounts'].find.return_value.__enter__.return_value = iter([
+        {'_id': 1, 'name': 'CASH ON HAND', 'type': 'ASSET'},
+        {'_id': 2, 'name': 'ACCOUNTS RECEIVABLE', 'type': 'ASSET'},
+    ])
+    upsert_invoice_journals(client, 'fixture', ObjectId(), docs, invoice_doc={'branch': {'_id': 1}})
     update = client['fixture']['journals'].update_one.call_args.args[1]
     assert 'version' not in update['$set']
     assert update['$setOnInsert']['version'] == 1
-    assert update['$setOnInsert']['clearanceStatus'] == 'OUTSTANDING'
-    assert 'invoicePaymentApplied' not in update['$set']
+    assert update['$set']['clearanceStatus'] == 'NOT_REQUIRED'
+    assert update['$set']['invoicePaymentApplied'] is True
+    assert update['$set']['clearingRequired'] is False
     assert 'reconciledAt' not in update['$set'] and 'clearedAt' not in update['$set']
 
 
@@ -114,7 +122,13 @@ def test_pickup_resync_keeps_existing_id_out_of_set():
     from pg2mongo.transfer.pickup import _flush_pickup_batch
     db, coll = MagicMock(), MagicMock()
     coll.find_one.return_value = {'_id': 17}
-    doc = {'oldID': 42, 'legacyPickupId': 42, 'completed': False}
+    from datetime import datetime, timezone
+    from bson import ObjectId
+    sender = ObjectId()
+    doc = {'oldID': 42, 'legacyPickupId': 42, 'completed': False,
+           'date': datetime(2020, 1, 1, tzinfo=timezone.utc), 'comments': [], 'receivers': [],
+           'branch': {'_id': 1}, 'sender': {'_id': sender, 'name': 'Sender'}}
+    db.__getitem__.side_effect = lambda name: MagicMock(find=MagicMock(return_value=MagicMock(__enter__=MagicMock(return_value=iter([{'_id': 1}] if name == 'branches' else [{'_id': sender}])))))
     _flush_pickup_batch(db, coll, [doc], False, 1)
     operation = coll.bulk_write.call_args.args[0][0]
     assert operation._filter == {'$or': [{'legacyPickupId': 42}, {'oldID': 42}]}

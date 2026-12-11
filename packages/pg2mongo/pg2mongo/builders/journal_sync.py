@@ -3,9 +3,10 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 import click
-from pg2mongo.contract import validate_document
+from pg2mongo.contract import validate_document, validate_record
 from bson import ObjectId
 
+from pg2mongo.references import resolve_journal_accounts, validate_reference_batch
 from pg2mongo import collections as cols
 from pg2mongo.builders.journal_build import build_journal_transactions
 from pg2mongo.utils import pg_row_to_dict
@@ -29,6 +30,9 @@ SELECT gj.id,
        gj.created_by_id,
        gj.income_statement_id,
        gj.rate,
+       ist.currency,
+       ist.supervisor_id,
+       e.name AS supervisor_name,
        gj.open_balance_temp,
        gj.transaction_id,
        gj.account_chart_description,
@@ -40,6 +44,8 @@ SELECT gj.id,
            AS payment_method_payment_type
 FROM vwgeneral_journal gj
 LEFT JOIN invoice inv ON inv.id = gj.invoice_id
+LEFT JOIN income_statement ist ON ist.id = gj.income_statement_id
+LEFT JOIN employee e ON e.id = ist.supervisor_id
 WHERE gj.transaction_type_id IN (2, 3, 4, 8)
   AND inv.is_void = FALSE
   AND inv.registration = 'completed'
@@ -106,13 +112,18 @@ def upsert_invoice_journals(
 
     coll = mongo_client[mongo_db_name][cols.JOURNALS]
     written = 0
+    # Work on independent account snapshots; caller templates remain reusable.
+    journal_docs = [dict(doc, accounts=[dict(line) for line in doc["accounts"]]) for doc in journal_docs]
+    resolve_journal_accounts(mongo_client[mongo_db_name], journal_docs, session=session)
+    validate_reference_batch(mongo_client[mongo_db_name], "journal", journal_docs, session=session)
     # One indexed lookup for this invoice's bounded transaction identities.
     with coll.find(
         {"sourceSystem": {"$in": list({d['sourceSystem'] for d in journal_docs})},
          "sourceId": {"$in": [d['sourceId'] for d in journal_docs]}},
         {"sourceSystem": 1, "sourceId": 1, "version": 1, "transactionStatus": 1,
          "reconciliationStatus": 1, "clearanceStatus": 1, "pendingChange": 1,
-         "reconciledAt": 1, "clearedAt": 1, "voidedAt": 1, "reversedAt": 1},
+         "reconciledAt": 1, "clearedAt": 1, "voidedAt": 1, "reversedAt": 1,
+         "clearingRequired": 1, "invoice._id": 1},
         session=session,
     ) as cursor:
         existing_by_key = {(d['sourceSystem'], d['sourceId']): d for d in cursor}
@@ -125,16 +136,21 @@ def upsert_invoice_journals(
             sender = invoice_doc.get("sender")
             if sender:
                 doc["customer"] = {key: sender[key] for key in ("_id", "name") if key in sender}
-        validate_document("journal", doc)
+        if not doc.get('branch') and invoice_doc and invoice_doc.get('branch'):
+            doc['branch'] = dict(invoice_doc['branch'])
+        validate_record("journal", doc)
         current = existing_by_key.get((doc["sourceSystem"], doc["sourceId"]))
         if isinstance(current, dict) and (
-            current.get('pendingChange') or current.get('version', 1) > 1
+            current.get('pendingChange') or current.get('clearingRequired') or current.get('version', 1) > 1
             or current.get('transactionStatus', 'ACTIVE') != 'ACTIVE'
             or current.get('reconciliationStatus') == 'RECONCILED'
             or current.get('clearanceStatus') == 'CLEARED'
             or any(current.get(key) for key in ('reconciledAt', 'clearedAt', 'voidedAt', 'reversedAt'))
         ):
             raise ValueError(f"Journal {doc['sourceId']} has application lifecycle activity; offline import cannot replace it")
+        owner = (current or {}).get('invoice') or {}
+        if owner.get('_id') and owner['_id'] != invoice_id:
+            raise ValueError(f"Journal {doc['sourceId']} belongs to another invoice")
         # Remove old one-row journals only inside the parent invoice transaction.
         coll.delete_many({"$or": [{"invoice.id": invoice_id}, {"invoice._id": invoice_id}],
                           "oldID": {"$in": doc["sourceJournalIds"]},
@@ -142,7 +158,7 @@ def upsert_invoice_journals(
 
         initial_state = {key: doc.pop(key) for key in (
             'version', 'transactionStatus', 'pendingChange', 'reconciliationStatus',
-            'autoReconciled', 'clearanceStatus') if key in doc}
+            'autoReconciled', 'clearedAt', 'clearedBy', 'reconciledAt', 'reconciledBy') if key in doc}
         coll.update_one(
             {"sourceSystem": doc["sourceSystem"], "sourceId": doc["sourceId"]},
             {"$set": doc, "$setOnInsert": initial_state},

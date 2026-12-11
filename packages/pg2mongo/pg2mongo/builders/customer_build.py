@@ -7,7 +7,7 @@ from hashlib import sha256
 from bson import ObjectId
 
 from pg2mongo.customer_types import mongo_customer_type
-from pg2mongo.phones import phone_doc
+from pg2mongo.builders.contacts import phones_from_legacy
 from pg2mongo.builders.contacts import normalize_address_fields, primary_phone_number
 from pg2mongo.utils import to_utc
 
@@ -19,13 +19,7 @@ def build_customer_doc(row: Dict[str, Any]) -> Dict[str, Any]:
     """
     created_at = to_utc(row.get("time_created"))
     updated_at = to_utc(row.get("time_modified") or row.get("time_created"))
-    phones = []
-    phone1 = row.get("phone1") or ""
-    phone2 = row.get("phone2") or ""
-    if phone1:
-        phones.append(phone_doc("mobile", phone1, is_primary=True))
-    if phone2:
-        phones.append(phone_doc("business", phone2))
+    phones = phones_from_legacy(row.get("phone1"), row.get("phone2"), secondary_type="business")
 
     doc: Dict[str, Any] = {
         "oldID": int(row["id"]),
@@ -43,6 +37,7 @@ def build_customer_doc(row: Dict[str, Any]) -> Dict[str, Any]:
         },
         "IDNumber": row.get("id_number") or "",
         "notes": row.get("notes") or "",
+        "receivers": [],
         "addresses": [{
             "_id": ObjectId(sha256(f"pg2mongo:customer-address:{row['id']}".encode()).digest()[:12]),
             "address1": row.get("address.address1") or "",

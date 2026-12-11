@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+from pg2mongo.contract import checked
+
 from typing import Any, Dict
 
 from pg2mongo.utils import to_utc
 
 
+@checked("city")
 def build_city_doc(row: Dict[str, Any]) -> Dict[str, Any]:
     """Map a Postgres ``city`` row into the tenant ``cities`` document."""
     return {

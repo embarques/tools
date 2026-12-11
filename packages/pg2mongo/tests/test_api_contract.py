@@ -116,16 +116,17 @@ def test_detail_reimport_preserves_ids_and_writes_both_barcode_locations(monkeyp
     prior = {'_id': detail_id, 'legacyDetailId': 20,
              'barcodes': [{'_id': 50, 'barcodeId': barcode_id}]}
     db = MagicMock()
-    inv, line, labels = Mock(), Mock(), Mock()
-    db.__getitem__.side_effect = {'invoices': inv, 'invoice_details': line, 'barcodes': labels}.__getitem__
+    inv, line, labels, statuses = Mock(), Mock(), Mock(), MagicMock()
+    db.__getitem__.side_effect = {'invoices': inv, 'invoice_details': line, 'barcodes': labels, 'barcode_statuses': statuses}.__getitem__
     client = MagicMock()
     client.__getitem__.return_value = db
     line.find.return_value = [prior]
+    statuses.find.return_value.__enter__.side_effect = lambda: iter([{'_id': 1}])
     line.insert_many.side_effect = lambda docs, **kw: Mock(inserted_ids=[d['_id'] for d in docs])
 
     def load(*args, **kwargs):
-        item = details.build_invoice_detail_doc(20, {'quantity': 2, 'price': 10, 'labels': 1})
-        item['barcodes'] = [details.build_barcode_doc({'barcode.number': 'LBL-50', 'barcode.id': 50})]
+        item = details.build_invoice_detail_doc(20, {'description': 'Box', 'quantity': 2, 'price': 10, 'amount': 20, 'labels': 1})
+        item['barcodes'] = [details.build_barcode_doc({'barcode.number': 'LBL-50', 'barcode.id': 50, 'barcode.status_id': 1, 'barcode.status_name': 'ALM-NY'})]
         return [item]
     monkeypatch.setattr(details, 'load_invoice_details', load)
     session = object()
@@ -145,11 +146,19 @@ def test_journal_write_uses_canonical_invoice_and_customer_refs():
     from unittest.mock import MagicMock
     invoice_id, customer_id = ObjectId(), ObjectId()
     client = MagicMock()
-    coll = client['test']['journals']
+    collections = {name: MagicMock() for name in ('journals', 'accounts', 'income_statements', 'branches')}
+    client['test'].__getitem__.side_effect = collections.__getitem__
+    coll = collections['journals']
+    client['test']['accounts'].find.return_value.__enter__.return_value = iter([
+        {'_id': 1, 'name': 'CASH ON HAND', 'type': 'ASSET'},
+        {'_id': 5, 'name': 'LOAN RECEIVABLE', 'type': 'ASSET'},
+    ])
+    client['test']['income_statements'].find.return_value.__enter__.return_value = iter([{'_id': 4}])
+    client['test']['branches'].find.return_value.__enter__.return_value = iter([{'_id': 1}])
     session = object()
     upsert_invoice_journals(client, 'test', invoice_id, build_journal_transactions(journal_rows()),
                             session=session, invoice_doc={'number': 'INV1',
-                            'sender': {'_id': customer_id, 'name': 'Sender'}})
+                            'sender': {'_id': customer_id, 'name': 'Sender'}, 'branch': {'_id': 1}})
     query, update = coll.update_one.call_args.args
     assert query == {'sourceSystem': 'pg2mongo', 'sourceId': 'journal-transaction:8'}
     assert update['$set']['invoice']['_id'] == invoice_id

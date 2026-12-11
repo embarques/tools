@@ -535,3 +535,16 @@ pg2mongo transfer tables --tables city,invoice_description --dry-run
 ```
 
 Legacy users are inserted only when missing; existing users and their Firebase identity, role, profile and schedule remain unchanged.
+
+## Current API model alignment
+
+Read [MODEL_ALIGNMENT_REPORT.md](MODEL_ALIGNMENT_REPORT.md) for the current mappings,
+accounting assumptions and verification. Transfers now reject incomplete records,
+unresolved tenant references and invalid financial invariants before writes.
+Use `pg2mongo -c <staging-config> check-target --models-only` to inspect stored
+objects without requiring administrator or historical origin evidence.
+Historical receipts are already applied to the imported invoice balances; they
+are not queued as new deferred receipts or replayed as payments.
+
+For ordered company onboarding and a year-range import, follow
+[Database migration](DATABASE_MIGRATION.md).

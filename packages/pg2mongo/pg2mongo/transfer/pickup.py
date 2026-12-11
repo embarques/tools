@@ -6,9 +6,10 @@ import click
 from pymongo import UpdateOne
 from pymongo.errors import PyMongoError
 
+from pg2mongo.references import validate_reference_batch
 from pg2mongo import collections as cols
 from pg2mongo.references import customer_ids_for_rows
-from pg2mongo.contract import validate_document
+from pg2mongo.contract import validate_document, validate_record
 from pg2mongo.cli.context import resolve_verbose, verbose_option
 from pg2mongo.transfer.common import (
     resolve_settings_from_ctx,
@@ -49,6 +50,8 @@ PICKUP_SELECT_SQL = """
                comment,
                "sender.id",
                "sender.name",
+               COALESCE(to_jsonb(p)->>'sender.email', '') AS "sender.email",
+               COALESCE(to_jsonb(p)->>'sender.id_number', '') AS "sender.id_number",
                "sender.phone1",
                "sender.phone2",
                "sender.address.address1",
@@ -60,6 +63,8 @@ PICKUP_SELECT_SQL = """
                "sender.address.country",
                "receiver.id",
                "receiver.name",
+               COALESCE(to_jsonb(p)->>'receiver.email', '') AS "receiver.email",
+               COALESCE(to_jsonb(p)->>'receiver.id_number', '') AS "receiver.id_number",
                "receiver.phone1",
                "receiver.phone2",
                "receiver.address.address1",
@@ -67,8 +72,9 @@ PICKUP_SELECT_SQL = """
                "receiver.address.address2",
                "receiver.address.city",
                "receiver.address.state",
+               COALESCE(to_jsonb(p)->>'receiver.address.zipcode', '') AS "receiver.address.zipcode",
                "receiver.address.country"
-        FROM vwpickup_api
+        FROM vwpickup_api p
         WHERE pickup_modified BETWEEN SYMMETRIC %s AND %s
         ORDER BY pickup_modified ASC, id ASC
         """
@@ -205,6 +211,9 @@ def _flush_pickup_batch(
     if source_rows is not None:
         ids = customer_ids_for_rows(db, source_rows)
         docs = [build_pickup_doc(row, ids) for row in source_rows]
+    for doc in docs:
+        validate_record("pickup", doc)
+    validate_reference_batch(db, "pickup", docs)
     if dry_run:
         if verbose:
             for doc in docs:

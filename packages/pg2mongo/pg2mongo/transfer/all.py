@@ -102,10 +102,10 @@ TRANSFER_STEPS: list[tuple[str, click.Command]] = [
     ("user", user_cmd),
     ("customer", customer_cmd),
     ("container", container_cmd),
+    ("delivery", delivery_cmd),
     ("income-statement", income_statement_cmd),
     ("invoice", invoice_cmd),
     ("pickup", pickup_cmd),
-    ("delivery", delivery_cmd),
 ]
 
 

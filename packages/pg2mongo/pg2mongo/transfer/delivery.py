@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from pg2mongo.contract import validate_record
+from pg2mongo.references import validate_reference_batch
+
 from datetime import datetime
 from typing import Optional
 
@@ -131,9 +134,12 @@ def delivery_cmd(
 
         # 3) Build bulk upsert operations
         ops: list[UpdateOne] = []
+        documents = []
         with progress:
             for row in rows:
                 doc = build_delivery_doc(row)
+                validate_record("delivery", doc)
+                documents.append(doc)
                 doc_id = doc["_id"]
                 set_doc = {k: v for k, v in doc.items() if k != "_id"}
                 hint = f"id={doc_id} name={doc.get('name')}"
@@ -158,12 +164,14 @@ def delivery_cmd(
                                 "employee": "",
                                 "helper1": "",
                                 "helper2": "",
+                                **({"container": ""} if "container" not in doc else {}),
                             },
                         },
                         upsert=True,
                     )
                 )
 
+        validate_reference_batch(db, "delivery", documents)
         if dry_run:
             click.secho(
                 f"[DRY-RUN] would upsert {len(ops)} documents into "

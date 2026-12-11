@@ -1,3 +1,9 @@
+# Current model alignment
+
+The [December 10 model alignment report](MODEL_ALIGNMENT_REPORT.md) supersedes
+the earlier bank-application defaults and validation limits recorded below.
+The historical audit remains as context.
+
 # December 10 merge validation
 
 Resolved conflicts with dev while retaining lookup-table imports, shared contact

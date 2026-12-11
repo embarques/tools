@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from pg2mongo.contract import validate_record
+from pg2mongo.references import validate_reference_batch
+
 from typing import Optional
 
 import click
@@ -102,9 +105,12 @@ def user_cmd(
 
         # 3) Build bulk upsert operations
         ops: list[UpdateOne] = []
+        documents = []
         with progress:
             for row in rows:
                 doc = build_user_doc(row)
+                validate_record("user", doc)
+                documents.append(doc)
                 branch = doc.get("branch") or {}
                 hint = f"id={doc.get('_id')} userName={doc.get('name')}"
                 if progress.enabled(2):
@@ -116,6 +122,7 @@ def user_cmd(
 
                 ops.append(user_insert_op(doc))
 
+        validate_reference_batch(db, "user", documents)
         if dry_run:
             click.secho(
                 f"[DRY-RUN] would upsert {len(ops)} documents into "

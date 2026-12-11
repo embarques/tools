@@ -5,6 +5,8 @@ from typing import Optional
 import click
 from pymongo.errors import PyMongoError
 
+from pg2mongo.contract import validate_record
+from pg2mongo.references import validate_reference_batch
 from pg2mongo import collections as cols
 from pg2mongo.cli.context import resolve_verbose, verbose_option
 from pg2mongo.transfer.common import (
@@ -30,6 +32,8 @@ SELECT c.id,
        c.c_type AS "cus_type",
        c.branch_id,
        c.name,
+       COALESCE(to_jsonb(c)->>'email', '') AS email,
+       COALESCE(to_jsonb(c)->>'notes', '') AS notes,
        c.phone1,
        c.phone2,
        c.id_number,
@@ -188,6 +192,9 @@ def _flush_customer_batch(
     """
     Upsert customers by oldID.
     """
+    for doc in batch:
+        validate_record("customer", doc)
+    validate_reference_batch(coll.database, "customer", batch)
     if dry_run:
         if verbose:
             for doc in batch:
@@ -222,11 +229,13 @@ def _flush_customer_batch(
             UpdateOne(
                 {"$or": [{"legacyCustomerId": old_id}, {"oldID": old_id}]},
                 {
-                    "$set": doc,
+                    "$set": {key: value for key, value in doc.items() if key != "receivers"},
+                    "$setOnInsert": {"receivers": doc["receivers"]},
                     "$unset": {
                         "phone1": "",
                         "phone2": "",
                         "createdByID": "",
+                        **({"branch": ""} if "branch" not in doc else {}),
                         "address": "",
                     },
                 },

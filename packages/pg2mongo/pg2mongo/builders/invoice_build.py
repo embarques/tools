@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+from pg2mongo.money import amount
+
 from pg2mongo.contract import checked
 
 from typing import Dict, Any
 
 from pg2mongo import collections as cols
 from pg2mongo.customer_types import SENDER, RECEIVER, mongo_customer_type
-from pg2mongo.phones import phone_doc
-from pg2mongo.utils import to_utc, decimal_to_float
+from pg2mongo.builders.contacts import phones_from_legacy
+from pg2mongo.utils import to_utc
 
 
 def _safe_int(value: Any) -> int | None:
@@ -41,13 +43,8 @@ def _party_doc(
     if party_id is None:
         return None
 
-    phone1 = row.get(f"{prefix}.phone1") or ""
-    phone2 = row.get(f"{prefix}.phone2") or ""
-    phones = []
-    if phone1:
-        phones.append(phone_doc(primary_phone_type, phone1, is_primary=True))
-    if phone2:
-        phones.append(phone_doc("business", phone2))
+    phones = phones_from_legacy(row.get(f"{prefix}.phone1"), row.get(f"{prefix}.phone2"),
+                                primary_type=primary_phone_type, secondary_type="business")
 
     party: Dict[str, Any] = {
 
@@ -100,15 +97,15 @@ def build_invoice_doc(row: Dict[str, Any], customer_ids: dict | None = None) -> 
             row.get("branch_id"),
             code=row.get("branch_code") or "",
         ),
-        "cost": decimal_to_float(row.get("cost") or 0),
+        "cost": amount(row.get("cost")),
         "container": _ref_with_id(
             row.get("container_id"),
             name=row.get("container_designation") or "",
         ),
-        "discount": decimal_to_float(row.get("discount") or 0),
-        "payment": decimal_to_float(row.get("payment") or 0),
-        "balance": decimal_to_float(row.get("balance") or 0),
-        "surcharge": decimal_to_float(row.get("recharge") or 0),
+        "discount": amount(row.get("discount")),
+        "payment": amount(row.get("payment")),
+        "balance": amount(row.get("balance")),
+        "surcharge": amount(row.get("recharge")),
         cols.INVOICE_DETAILS_FIELD: [],
     }
 
@@ -133,6 +130,7 @@ def build_invoice_doc(row: Dict[str, Any], customer_ids: dict | None = None) -> 
     if receiver:
         doc["receiver"] = receiver
 
+    doc["paidStatus"] = "CLOSED" if doc["balance"] == 0 else "OPEN"
     if customer_ids is not None:
         from pg2mongo.references import assign_party_ids
         assign_party_ids(doc, row, customer_ids)

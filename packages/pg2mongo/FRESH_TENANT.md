@@ -21,11 +21,13 @@ the disposition of every excluded category; add reviewed mappings if historical
 coverage is required. Do not launch while these decisions remain unresolved.
 This command checks scope filters across all dates, not source/target equality.
 
-Historical bank receipts lack per-receipt invoice application and settlement
-evidence in the current source query. The importer does not invent it. The final
-target check reports this as a blocker. Resolve it from source evidence through
-the approved financial workflow; never bulk mark receipts cleared or replay
-payments already included in imported invoice balances.
+Historical receipts imported by this workflow are already reflected in the
+source invoice payment/balance. They are recorded as applied, non-deferred
+historical entries and are not replayed through new payment posting. No
+clearance/reconciliation approval is invented. See
+[MODEL_ALIGNMENT_REPORT.md](MODEL_ALIGNMENT_REPORT.md) for the exact assumption
+and accounting checks. Pending/unapplied legacy receipts require a separate
+explicit mapping.
 
 ## 1. Prepare and validate code
 
@@ -134,8 +136,9 @@ emsys-cli db audit-quality --database emsys_codex_test
 ```
 
 `check-target` reads only. It checks baseline seeds/indexes, admin role grants,
-branch and employee linkage, imported BSON shapes, key references, journal
-balances and lifecycle fields, and ambiguous bank receipt application evidence.
+branch and employee linkage, imported BSON shapes, tenant references, journal
+balances and lifecycle fields. Use `--models-only` for object alignment without
+login/origin prerequisites.
 It checks each journal account reference, not just whether one account resolves.
 It does not certify Firebase, all business rules, source completeness, semantic
 account mappings, or the disposition of excluded resources.

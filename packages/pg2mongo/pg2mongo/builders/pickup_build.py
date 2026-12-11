@@ -6,7 +6,7 @@ from pg2mongo.builders.contacts import primary_phone_number
 from typing import Dict, Any
 
 from pg2mongo.customer_types import SENDER, RECEIVER, mongo_customer_type
-from pg2mongo.phones import phone_doc
+from pg2mongo.builders.contacts import phones_from_legacy
 from pg2mongo.utils import to_utc
 
 
@@ -15,13 +15,8 @@ def _party_doc(row: Dict[str, Any], prefix: str) -> Dict[str, Any] | None:
     if not party_id:
         return None
 
-    phone1 = row.get(f"{prefix}.phone1") or ""
-    phone2 = row.get(f"{prefix}.phone2") or ""
-    phones = []
-    if phone1:
-        phones.append(phone_doc("mobile", phone1, is_primary=True))
-    if phone2:
-        phones.append(phone_doc("business", phone2))
+    phones = phones_from_legacy(row.get(f"{prefix}.phone1"), row.get(f"{prefix}.phone2"),
+                                primary_type="mobile", secondary_type="business")
 
     default_customer_type = SENDER if prefix == "sender" else RECEIVER
 

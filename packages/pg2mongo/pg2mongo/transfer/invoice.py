@@ -6,8 +6,10 @@ from typing import Optional
 import click
 from pymongo.errors import PyMongoError
 
+from pg2mongo.contract import validate_record
+from pg2mongo.money import cents
 from pg2mongo import collections as cols
-from pg2mongo.references import customer_ids_for_rows
+from pg2mongo.references import customer_ids_for_rows, validate_reference_batch
 from pg2mongo.mongo import get_collection
 from pg2mongo.builders.invoice_build import build_invoice_doc
 from pg2mongo.builders.invoice_detail_build import (
@@ -68,6 +70,8 @@ SELECT v.id,
        v."sender.cus_type",
        v."sender.branch_id",
        v."sender.name",
+       COALESCE(to_jsonb(v)->>'sender.email', '') AS "sender.email",
+       COALESCE(to_jsonb(v)->>'sender.id_number', '') AS "sender.id_number",
        v."sender.phone1",
        v."sender.phone2",
        v."sender.address.address1",
@@ -84,6 +88,8 @@ SELECT v.id,
        v."receiver.cus_type",
        v."receiver.branch_id",
        v."receiver.name",
+       COALESCE(to_jsonb(v)->>'receiver.email', '') AS "receiver.email",
+       COALESCE(to_jsonb(v)->>'receiver.id_number', '') AS "receiver.id_number",
        v."receiver.phone1",
        v."receiver.phone2",
        v."receiver.address.address1",
@@ -290,6 +296,8 @@ def _process_single_invoice(
 
     ids = customer_ids_for_rows(mongo_client[mongo_db_name], [row])
     doc = build_invoice_doc(row, ids)
+    validate_record("invoice", doc)
+    validate_reference_batch(mongo_client[mongo_db_name], "invoice", [doc])
     old_id = doc.get("oldID")
     number = doc.get("number")
 
@@ -298,6 +306,10 @@ def _process_single_invoice(
         return
 
     journal_docs = journals_by_invoice.get(int(old_id), [])
+    applied = sum((cents(j['transactionAmount']) for j in journal_docs
+                   if j['transactionType'] in ('PAYMENT', 'INITIAL-PAYMENT')), cents(0))
+    if applied > cents(doc['payment']):
+        raise ValueError('Imported receipts exceed the payment already recorded on the invoice')
 
 
     if dry_run:
@@ -336,6 +348,7 @@ def _process_single_invoice(
                         "driver": "",
                         "employee": "",
                         "invoice_details": "",
+                        **{key: "" for key in ("container", "receiver") if key not in doc},
                     },
                 },
                 upsert=True,
@@ -370,6 +383,7 @@ def _process_single_invoice(
                 mongo_client=mongo_client,
                 mongo_db_name=mongo_db_name,
                 invoice_old_id=old_id,
+                invoice_number=number,
                 invoice_id=invoice_id,
                 session=sess,
                 verbose=verbose,

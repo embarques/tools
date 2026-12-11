@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from pg2mongo.contract import validate_record
+from pg2mongo.references import validate_reference_batch
+
 from typing import Optional
 
 import click
@@ -17,6 +20,8 @@ EMPLOYEE_SQL = """
 SELECT
     e.id,
     e.name,
+    COALESCE((to_jsonb(e)->>'active')::boolean, TRUE) AS active,
+    COALESCE(to_jsonb(e)->>'state', '') AS "address.state",
     e.title,
     e.department,
     e.address       AS "address.address1",
@@ -102,9 +107,12 @@ def employee_cmd(
 
         # 3) Build bulk upsert operations
         ops: list[UpdateOne] = []
+        documents = []
         with progress:
             for row in rows:
                 doc = build_employee_doc(row)
+                validate_record("employee", doc)
+                documents.append(doc)
                 branch = doc.get("branch") or {}
                 hint = f"id={doc.get('_id')} name={doc.get('name')}"
                 if progress.enabled(2):
@@ -122,12 +130,14 @@ def employee_cmd(
                             "$unset": {
                                 "phone1": "",
                                 "phone2": "",
+                                **({"branch": ""} if "branch" not in doc else {}),
                             },
                         },
                         upsert=True,
                     )
                 )
 
+        validate_reference_batch(db, "employee", documents)
         if dry_run:
             click.secho(
                 f"[DRY-RUN] would upsert {len(ops)} documents into "

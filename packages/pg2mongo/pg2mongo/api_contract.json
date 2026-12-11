@@ -4,6 +4,10 @@
     "internal/barcode/model.go": "bae4e46510b92ad31592ef4e731fb427aad8e130201a02080da91768b62046bd",
     "internal/branch/repository.go": "835c8dc020c82234ec71285567399f4718aaafe6c2812c2cc459049f3ff3b73c",
     "internal/branch/service.go": "541e9a2e2a10c83c684bbc8aea166ee96c6d3eddc6b2e84e2c014330b316a6ba",
+    "internal/chart_account/model.go": "0e7bff7c14b7eb8b5234a4b0e1988950de7f28ff4d5323fb8a11cb0170c24e6c",
+    "internal/city/model.go": "9e9771445640714a198f54fd49a20eff9c284487210c9d4a20e138cf1128bf72",
+    "internal/city/repository.go": "a1ca2accd936d03300eb1d9c32688520c3e02926a7fb94442a52442abc0f999a",
+    "internal/city/service.go": "9a009abdc01a0031b8cfba79e211e2851f30d64366c421c5979d569810e8cad7",
     "internal/container/model.go": "131c90a1572ce0c2fe68e51da7573ba4198b4efd389d740e6db054c03bfc4698",
     "internal/container/repository.go": "90f9f63a206189bcc8ff7896b15f33e70342b73e41f93f12658ee5965c3b5a47",
     "internal/container/service.go": "6f73526f733e36e212b1b8fc211829ae9974cdcd7e8915d120c34dd142a5c46a",
@@ -36,11 +40,17 @@
     "internal/income_statement/service.go": "2464b90698caa2d0d36e78c3954a1beee0baa58460b9aadf23dd9feaf68f95e1",
     "internal/invoice/legacy_sync.go": "27df1ca833cf48ab9a28dbb1c5a6c6b3b590ec4fd835844da06d8ada566b0ada",
     "internal/invoice/model.go": "f5952b06a7f29312ea7af4867e47d52c87013ca6711ea6ceb34a82d2c1363a59",
+    "internal/invoice/payment_summary.go": "fcdda11219b9ff326cb46378edc2b66f08f08687597f6fc54fac0136748cfdc6",
     "internal/invoice/repository.go": "87f965aa89598eaf49c59630f0f363ab80e9023d76fc70e7ccf1a7d45e8e357d",
     "internal/invoice/reserved_model.go": "2e54c0f1575b3c667d1c556c68b4f9424b0950a4a3314972baf0bdddc1a61076",
     "internal/invoice/service.go": "a15c0b42043ea3b7ef3009839ccd187133dd2de5a23d5836a4299d9829ee557d",
+    "internal/invoice_description/model.go": "2fc0b3f1e75c003643da05e10e1a118e8b36f7389699208fd1201f13ce43021f",
+    "internal/invoice_description/repository.go": "31a2d404d1ae7428d7ba08ff8b9150d5d1f29354289746d1b6584e9ad003fd2b",
+    "internal/invoice_description/service.go": "b12dd81701d1071cbd938904bcd30a06f1e3914a9c8388c4aa1bcf37739ebc57",
+    "internal/journal/clearance.go": "eaaea583e08c1ced54e3a5bb32616225868a334d2232bf3c6e1e65e199eafba9",
     "internal/journal/inventory_input.go": "b8e354d13f9f3f25eee115842acb7b8363de9e59be25350f8be028cfe0be1ed2",
     "internal/journal/model.go": "62f48474c9989763aa4b7c711c3c89d7c00bfb556d40b0219c4e148f895a0e1a",
+    "internal/journal/posting_engine.go": "5ad30001eabc30726322fe6ddcfb89fa4991d1bb1f8b707b79ca99a3020431c3",
     "internal/journal/repository.go": "7c797b025e00d8e2847d78123664b7f17b85a870ec68cb9c78d92d8a9e4e95df",
     "internal/journal/service.go": "3471eb6268136be28d5c8b2db0494e0cf42f2828542cf881583f5a067792b17b",
     "internal/pickup/model.go": "ebbc31877f0fd295de03d701f3b9ea4a6dc52bf69fc1833c2702e5e4e44aa370",
@@ -82,6 +92,16 @@
     "barcode.InvoiceRef": {
       "_id": "primitive.ObjectID",
       "number": "string"
+    },
+    "city.City": {
+      "_id": "uint16",
+      "active": "bool",
+      "country": "string",
+      "createdAt": "*time.Time",
+      "name": "string",
+      "stateCode": "string",
+      "stateName": "string",
+      "updatedAt": "*time.Time"
     },
     "container.Container": {
       "_id": "uint32",
@@ -512,6 +532,13 @@
     "invoice.SignatureCollector": {
       "id": "string",
       "name": "string"
+    },
+    "invoice_description.InvoiceDescription": {
+      "_id": "uint16",
+      "createdAt": "*time.Time",
+      "name": "string",
+      "price": "float64",
+      "updatedAt": "*time.Time"
     },
     "journal.Account": {
       "_id": "uint32",

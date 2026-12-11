@@ -6,14 +6,16 @@
 #   - Link them back to the parent invoice document (invoices.invoiceDetails)
 
 from datetime import datetime, timezone
+from pg2mongo.money import amount
 from typing import List, Dict, Any
 
 import click
 from bson.objectid import ObjectId
 
+from pg2mongo.references import validate_reference_batch
 from pg2mongo import collections as cols
-from pg2mongo.contract import checked, validate_document
-from pg2mongo.utils import to_float, pg_row_to_dict
+from pg2mongo.contract import checked, validate_document, validate_record
+from pg2mongo.utils import pg_row_to_dict, to_utc
 
 
 def _safe_int(value) -> int:
@@ -47,10 +49,10 @@ def build_invoice_detail_doc(detail_id: int, rec: Dict[str, Any]) -> Dict[str, A
         "oldID": detail_id,
         "legacyDetailId": detail_id,
         "name": rec.get("description") or "",
-        "quantity": to_float(rec.get("quantity")) or 0.0,
+        "quantity": float(rec.get("quantity") or 0),
         "labels": int(rec.get("labels") or 0),
-        "price": to_float(rec.get("price")),
-        "total": to_float(rec.get("amount")),
+        "price": amount(rec.get("price")),
+        "total": amount(rec.get("amount")),
         "createdAt": now,
         "updatedAt": now,
         "barcodes": [],
@@ -87,7 +89,11 @@ def build_barcode_doc(rec: Dict[str, Any]) -> Dict[str, Any] | None:
     # scanDate: only accept real datetime, not a literal string
     scan_date = rec.get("barcode.scandate")
     if isinstance(scan_date, datetime):
-        barcode["scanDate"] = scan_date
+        barcode["scanDate"] = to_utc(scan_date)
+
+    modified = to_utc(rec.get("barcode.time_modified"))
+    if modified is not None:
+        barcode["updatedAt"] = modified
 
     # status
     status_id = _safe_int(rec.get("barcode.status_id"))
@@ -242,6 +248,7 @@ def add_invoice_details(
     invoice_id: ObjectId,
     session=None,
     verbose: bool = False,
+    invoice_number: str = "",
 ) -> List[Dict[str, Any]]:
     """
     Add invoice details (and nested barcodes) for a single invoice into MongoDB.
@@ -279,6 +286,13 @@ def add_invoice_details(
             if isinstance(prior.get("barcodeId"), ObjectId):
                 barcode["barcodeId"] = prior["barcodeId"]
             barcode["invoice"] = {"_id": invoice_id}
+            if invoice_number:
+                barcode["invoice"]["number"] = invoice_number
+                barcode["invoiceNumber"] = invoice_number
+            barcode["description"] = detail.get('name') or ''
+            for field in ('createdAt', 'updatedAt'):
+                if detail.get(field) is not None:
+                    barcode.setdefault(field, detail[field])
     # Validate the complete linked batch before performing any deletes or inserts.
     for detail in details:
         detail["invoice"] = {"_id": invoice_id}
@@ -286,7 +300,9 @@ def add_invoice_details(
         for barcode in detail["barcodes"]:
             if not barcode.get("_id"):
                 raise ValueError("Imported barcode is missing its numeric source ID")
-            validate_document("barcode", barcode)
+            validate_record("barcode", barcode)
+        validate_record("detail", detail)
+    validate_reference_batch(db, "barcode", [b for d in details for b in d["barcodes"]], session=session)
     inv_details_collection.delete_many(ownership, session=session)
     barcode_collection = db[cols.BARCODES]
     # Delete only labels owned by this invoice, in the same transaction.

@@ -1,18 +1,17 @@
 """Read-only gates for a fresh legacy import. Never infer financial approvals."""
-from decimal import Decimal, ROUND_HALF_UP
+from pg2mongo.money import balanced_accounts
 
 import click
 from pg2mongo import collections as cols
 from pg2mongo.clients import connect_mongo
-from pg2mongo.contract import validate_document
+from pg2mongo.contract import validate_document, validate_record
+from pg2mongo.references import REFERENCE_FIELDS
 from pg2mongo.transfer.common import resolve_settings_from_ctx
-
-BANK_METHODS = ['CHECK', 'CHEQUE', 'ZELLE', 'DEPOSIT', 'CREDIT-CARD', 'DEBIT-CARD', 'WIRE']
 
 
 def setup_errors(db):
     errors = []
-    for collection in (cols.PERMISSIONS, cols.ROLES, 'chart_accounts', 'barcode_statuses'):
+    for collection in (cols.PERMISSIONS, cols.ROLES, cols.CHART_ACCOUNTS, cols.BARCODE_STATUSES):
         if db[collection].find_one({}, {'_id': 1}) is None:
             errors.append(f'{collection}: missing API seed; run tenant create/db seed first')
     indexes = db[cols.INVOICES].index_information()
@@ -46,7 +45,7 @@ def administrator_errors(db, uid):
 def dangling_count(db, collection, field, target, *, required=False):
     match = {} if required else {field: {'$exists': True, '$ne': None}}
     pipeline = [{'$match': match}]
-    if field.split('.')[0] in {'accounts', 'receivers', 'invoiceDetails'}:
+    if field.split('.')[0] in {'accounts', 'receivers', 'invoiceDetails', 'employees', 'barcodes'}:
         pipeline.append({'$unwind': {'path': '$' + field.split('.')[0], 'preserveNullAndEmptyArrays': required}})
     pipeline += [{'$lookup': {'from': target, 'localField': field,
                 'foreignField': '_id', 'as': '_resolved'}},
@@ -57,50 +56,7 @@ def dangling_count(db, collection, field, target, *, required=False):
 
 def audit_target(db, admin_uid):
     errors = setup_errors(db) + administrator_errors(db, admin_uid)
-    # Join in MongoDB using target _id indexes, never query once per document.
-    for collection, field, target, required in (
-        (cols.INVOICES, 'sender._id', cols.CUSTOMERS, True),
-        (cols.INVOICES, 'receiver._id', cols.CUSTOMERS, False),
-        (cols.INVOICES, 'branch._id', cols.BRANCHES, True),
-        (cols.INVOICES, 'container._id', cols.CONTAINERS, False),
-        (cols.INVOICES, 'invoiceDetails._id', cols.INVOICE_DETAILS, False),
-        (cols.PICKUPS, 'receivers._id', cols.CUSTOMERS, False),
-        (cols.INVOICE_DETAILS, 'invoice._id', cols.INVOICES, True),
-        (cols.BARCODES, 'invoice._id', cols.INVOICES, True),
-        (cols.BARCODES, 'delivery._id', cols.DELIVERIES, False),
-        (cols.JOURNALS, 'invoice._id', cols.INVOICES, False),
-        (cols.JOURNALS, 'incomeStatement._id', cols.INCOME_STATEMENTS, False),
-        (cols.JOURNALS, 'accounts._id', 'chart_accounts', True),
-        (cols.PICKUPS, 'sender._id', cols.CUSTOMERS, True),
-    ):
-        count = dangling_count(db, collection, field, target, required=required)
-        if count:
-            errors.append(f'{collection}.{field}: {count} missing/unresolved references')
-    for collection, kind in ((cols.CUSTOMERS, 'customer'), (cols.INVOICES, 'invoice'),
-                             (cols.PICKUPS, 'pickup'), (cols.INVOICE_DETAILS, 'detail')):
-        invalid = 0
-        with db[collection].find({'oldID': {'$exists': True}}).batch_size(500) as cursor:
-            for doc in cursor:
-                try:
-                    validate_document(kind, doc)
-                except ValueError:
-                    invalid += 1
-        if invalid:
-            errors.append(f'{collection}: {invalid} documents violate the reviewed BSON contract')
-    bad_balance = 0
-    cents = lambda value: Decimal(str(value or 0)).quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
-    with db[cols.JOURNALS].find({}, {'accounts': 1}).batch_size(500) as cursor:
-        for doc in cursor:
-            accounts = doc.get('accounts') or []
-            try:
-                debit = sum((cents(a.get('debit')) for a in accounts), Decimal(0))
-                credit = sum((cents(a.get('credit')) for a in accounts), Decimal(0))
-                if debit <= 0 or debit != credit or any(cents(a.get('debit')) < 0 or cents(a.get('credit')) < 0 for a in accounts):
-                    bad_balance += 1
-            except (ArithmeticError, ValueError):
-                bad_balance += 1
-    if bad_balance:
-        errors.append(f'journals: {bad_balance} invalid/unbalanced transactions')
+    errors += audit_models(db)
     for field, values in (('version', None), ('transactionStatus', ['ACTIVE', 'VOIDED', 'REVERSED']),
                           ('reconciliationStatus', ['OUTSTANDING', 'RECONCILED', 'NOT_REQUIRED']),
                           ('clearanceStatus', ['OUTSTANDING', 'CLEARED', 'NOT_REQUIRED'])):
@@ -109,25 +65,72 @@ def audit_target(db, admin_uid):
         if count:
             errors.append(f'journals.{field}: {count} missing/invalid lifecycle values')
     count = db[cols.JOURNALS].count_documents({'transactionType': {'$in': ['PAYMENT', 'INITIAL-PAYMENT']},
-        'paymentMethod.name': {'$in': BANK_METHODS}, 'invoicePaymentApplied': {'$exists': False}}, maxTimeMS=60000)
+        'clearingRequired': True, 'invoicePaymentApplied': {'$exists': False}}, maxTimeMS=60000)
     if count:
-        errors.append(f'journals: {count} bank receipts need source-backed invoice application/settlement review')
+        errors.append(f'journals: {count} deferred receipts are missing invoice application state')
+    return errors
+
+
+MODEL_COLLECTIONS = {
+    'branch': cols.BRANCHES, 'customer': cols.CUSTOMERS, 'employee': cols.EMPLOYEES,
+    'user': cols.USERS, 'container': cols.CONTAINERS, 'delivery': cols.DELIVERIES,
+    'pickup': cols.PICKUPS, 'invoice': cols.INVOICES, 'detail': cols.INVOICE_DETAILS,
+    'barcode': cols.BARCODES, 'journal': cols.JOURNALS,
+    'income_statement': cols.INCOME_STATEMENTS, 'city': cols.CITIES,
+    'invoice_description': cols.INVOICE_DESCRIPTIONS,
+}
+
+
+def audit_models(db):
+    """Check model shape and tenant references without requiring login/origin evidence."""
+    errors = []
+    for kind, collection in MODEL_COLLECTIONS.items():
+        invalid = 0
+        with db[collection].find({}).batch_size(500).max_time_ms(60000) as cursor:
+            for doc in cursor:
+                try:
+                    if 'oldID' in doc or doc.get('sourceSystem') == 'pg2mongo':
+                        validate_record(kind, doc)
+                    else:
+                        validate_document(kind, doc)
+                    if kind == 'journal':
+                        balanced_accounts(doc.get('accounts'))
+                except (ValueError, ArithmeticError):
+                    invalid += 1
+        if invalid:
+            errors.append(f'{collection}: {invalid} documents violate the API import contract')
+        for field, target in REFERENCE_FIELDS.get(kind, []):
+            count = dangling_count(db, collection, field, target)
+            if count:
+                errors.append(f'{collection}.{field}: {count} unresolved tenant references')
+    for collection, field, target in (
+        (cols.JOURNALS, 'accounts._id', cols.CHART_ACCOUNTS),
+        (cols.INVOICES, 'invoiceDetails._id', cols.INVOICE_DETAILS),
+        (cols.INVOICE_DETAILS, 'invoice._id', cols.INVOICES),
+        (cols.BARCODES, 'invoice._id', cols.INVOICES),
+    ):
+        count = dangling_count(db, collection, field, target, required=collection != cols.INVOICES)
+        if count:
+            errors.append(f'{collection}.{field}: {count} missing/unresolved references')
     return errors
 
 
 @click.command('check-target')
+@click.option('--models-only', is_flag=True, help='Check stored objects and references without administrator/Firebase setup.')
 @click.option('--setup-only', is_flag=True, help='Check API seeds/indexes before the import.')
 @click.option('--admin-uid', help='Firebase UID of the administrator (required for the final check).')
 @click.pass_context
-def check_target_cmd(ctx, setup_only, admin_uid):
+def check_target_cmd(ctx, setup_only, admin_uid, models_only):
     """Read-only local tenant checks; does not certify source completeness or Firebase."""
-    if not setup_only and not admin_uid:
+    if setup_only and models_only:
+        raise click.UsageError('Choose either --setup-only or --models-only')
+    if not setup_only and not models_only and not admin_uid:
         raise click.UsageError('--admin-uid is required unless --setup-only is used')
     settings = resolve_settings_from_ctx(ctx)
     client = connect_mongo(settings)
     try:
         db = client[settings.mongo.db]
-        errors = setup_errors(db) if setup_only else audit_target(db, admin_uid)
+        errors = audit_models(db) if models_only else (setup_errors(db) if setup_only else audit_target(db, admin_uid))
         for error in errors:
             click.echo(error)
         if errors:
