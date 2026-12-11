@@ -545,3 +545,6 @@ Use `pg2mongo -c <staging-config> check-target --models-only` to inspect stored
 objects without requiring administrator or historical origin evidence.
 Historical receipts are already applied to the imported invoice balances; they
 are not queued as new deferred receipts or replayed as payments.
+
+For ordered company onboarding and a year-range import, follow
+[Database migration](DATABASE_MIGRATION.md).
