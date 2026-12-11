@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from decimal import Decimal
 from datetime import datetime
 from functools import lru_cache, wraps
 import hashlib
@@ -22,6 +23,7 @@ ROOTS = {
     'pickup': 'pickup.Pickup', 'invoice': 'invoice.Invoice',
     'detail': 'invoice.InvoiceDetail', 'barcode': 'barcode.Barcode',
     'journal': 'journal.Journal', 'income_statement': 'income_statement.IncomeStatement',
+    'city': 'city.City', 'invoice_description': 'invoice_description.InvoiceDescription',
 }
 
 
@@ -111,6 +113,7 @@ def checked(kind):
         def build(*args, **kwargs):
             doc = fn(*args, **kwargs)
             if doc is not None:
+                _omit_empty_references(ROOTS[kind], doc)
                 validate_document(kind, doc)
             return doc
         return build
@@ -123,7 +126,7 @@ def refresh(root):
     for file in sorted((root / 'internal').glob('**/*.go')):
         if file.name.endswith('_test.go'):
             continue
-        if file.parent.name not in {'core', 'branch', 'customer', 'employee', 'user', 'container', 'delivery', 'pickup', 'invoice', 'barcode', 'journal', 'income_statement', 'route', 'vehicle', 'vehicle_route'}:
+        if file.parent.name not in {'core', 'branch', 'customer', 'employee', 'user', 'container', 'delivery', 'pickup', 'invoice', 'barcode', 'journal', 'income_statement', 'route', 'vehicle', 'vehicle_route', 'city', 'invoice_description'}:
             continue
         text = file.read_text()
         module = str(file.parent.relative_to(root / 'internal')).replace('/', '.')
@@ -194,16 +197,151 @@ def refresh(root):
         if typ not in declarations:
             raise ValueError(f'API root model missing: {typ}')
         visit(typ)
-    for module in ('customer', 'invoice', 'pickup', 'journal', 'income_statement', 'delivery', 'branch', 'employee', 'user', 'container'):
+    for module in ('customer', 'invoice', 'pickup', 'journal', 'income_statement', 'delivery', 'branch', 'employee', 'user', 'container', 'city', 'invoice_description'):
         for name in ('service.go', 'repository.go'):
             file = root / 'internal' / module / name
             if file.exists():
                 sources[str(file.relative_to(root))] = hashlib.sha256(file.read_bytes()).hexdigest()
-    for name in ('internal/database/collections.go', 'internal/invoice/legacy_sync.go'):
+    for name in ('internal/database/collections.go', 'internal/invoice/legacy_sync.go',
+                 'internal/chart_account/model.go', 'internal/journal/posting_engine.go',
+                 'internal/invoice/payment_summary.go', 'internal/journal/clearance.go'):
         file = root / name
         sources[name] = hashlib.sha256(file.read_bytes()).hexdigest()
     revision = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
     SNAPSHOT.write_text(json.dumps({'api_revision': revision, 'sources': sources, 'types': selected}, indent=2, sort_keys=True) + '\n')
+
+
+def _omit_empty_references(type_name, doc):
+    """Optional unresolved references are absent, never {_id: 0} or {}."""
+    schema = contract()['types'].get(type_name.lstrip('*'))
+    if not isinstance(schema, dict) or not isinstance(doc, dict):
+        return
+    for key, entry in list(doc.items()):
+        typ = schema.get(key, '')
+        target = contract()['types'].get(typ.lstrip('*'))
+        if typ.startswith('*') and isinstance(target, dict) and '_id' in target:
+            if isinstance(entry, dict) and key == 'paymentMethod' and not entry.get('_id'):
+                entry.pop('_id', None)
+                continue
+            if entry is None or (isinstance(entry, dict) and (not entry or ('_id' in entry and not entry['_id']))):
+                doc.pop(key)
+                continue
+        if isinstance(entry, dict):
+            _omit_empty_references(typ, entry)
+
+
+_REQUIRED = {
+    'branch': ('_id', 'name', 'code', 'phones', 'settings'),
+    'customer': ('name', 'customerType', 'active', 'phones', 'addresses', 'receivers'),
+    'employee': ('_id', 'name', 'active', 'phones'),
+    'user': ('_id', 'name', 'active'),
+    'container': ('_id', 'name', 'sender_doc_type', 'receiver_doc_type'),
+    'delivery': ('_id', 'name', 'date', 'employees'),
+    'pickup': ('date', 'branch', 'sender', 'receivers', 'completed', 'comments'),
+    'invoice': ('number', 'date', 'branch', 'sender', 'registration',
+                'cost', 'payment', 'balance', 'discount', 'surcharge', 'paidStatus', 'invoiceDetails'),
+    'detail': ('_id', 'name', 'quantity', 'price', 'total', 'labels', 'barcodes', 'invoice'),
+    'barcode': ('_id', 'barcodeId', 'number', 'status', 'invoice'),
+    'journal': ('date', 'branch', 'transactionType', 'transactionAmount', 'transactionBalance',
+                'accounts', 'version', 'transactionStatus', 'reconciliationStatus',
+                'clearanceStatus', 'pendingChange', 'autoReconciled', 'invoicePaymentApplied',
+                'clearingRequired'),
+    'income_statement': ('_id', 'date', 'branch', 'status', 'summaryTotal'),
+    'city': ('_id', 'name', 'active'),
+    'invoice_description': ('_id', 'name', 'price'),
+}
+
+
+def validate_record(kind, doc):
+    """Validate a complete import at its write boundary, not an HTTP partial model.
+
+    Source attribution, Firebase linking, daily routes and approval actors are not
+    required to decode historical records. Missing operational identity or broken
+    financial invariants must fail before writes.
+    """
+    from pg2mongo.money import cents, balanced_accounts
+    validate_document(kind, doc)
+    for key in _REQUIRED[kind]:
+        value = doc.get(key)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            raise ValueError(f'{kind}.{key}: required import field')
+    if '_id' in doc and (not doc['_id'] or doc['_id'] == ObjectId('000000000000000000000000')):
+        raise ValueError(f'{kind}._id: nonzero identity required')
+    _validate_references_and_enums(ROOTS[kind], doc, kind)
+    if kind == 'customer':
+        addresses = doc['addresses']
+        if addresses and sum(a.get('isPrimary', False) for a in addresses) != 1:
+            raise ValueError('customer.addresses: exactly one primary address required')
+        if any(not isinstance(a.get('_id'), ObjectId) for a in addresses):
+            raise ValueError('customer.addresses: stable ObjectID required')
+    if kind == 'invoice':
+        values = {key: cents(doc[key]) for key in ('cost', 'discount', 'payment', 'balance', 'surcharge')}
+        if any(value < 0 for value in values.values()):
+            raise ValueError('invoice: negative financial totals')
+        if values['balance'] != values['cost'] - values['discount'] - values['payment']:
+            raise ValueError('invoice.balance: must equal cost - discount - payment')
+        if doc['paidStatus'] != ('CLOSED' if values['balance'] == 0 else 'OPEN'):
+            raise ValueError('invoice.paidStatus: inconsistent with balance')
+    if kind in ('detail', 'invoice_description'):
+        for key in ('quantity', 'price', 'total', 'labels'):
+            if key in doc and doc[key] < 0:
+                raise ValueError(f'{kind}.{key}: negative amount')
+        if kind == 'detail' and cents(doc['total']) != cents(cents(doc['price']) * Decimal(str(doc['quantity']))):
+            raise ValueError('detail.total: must equal quantity * price')
+    if kind == 'journal':
+        method = (doc.get('paymentMethod') or {}).get('name')
+        if method and method not in {'CASH', 'CHECK', 'ZELLE', 'DEPOSIT', 'CREDIT-CARD', 'DEBIT-CARD', 'WIRE'}:
+            raise ValueError('journal.paymentMethod: unsupported value')
+        balanced_accounts(doc['accounts'])
+        if cents(doc['transactionBalance']) != 0 or cents(doc['transactionAmount']) < 0:
+            raise ValueError('journal: invalid transaction totals')
+        if doc['version'] <= 0:
+            raise ValueError('journal.version: must be positive')
+        receipt = doc['transactionType'] in ('PAYMENT', 'INITIAL-PAYMENT')
+        if receipt and not doc['clearingRequired'] and not doc['invoicePaymentApplied']:
+            raise ValueError('journal: immediately posted receipt must be marked applied')
+        if doc['clearingRequired'] and not doc.get('invoice'):
+            raise ValueError('journal: deferred receipt requires an invoice')
+    return doc
+
+
+def _validate_references_and_enums(type_name, value, path):
+    if value is None:
+        return
+    typ = type_name.lstrip('*')
+    if typ.startswith('[]'):
+        for i, entry in enumerate(value):
+            _validate_references_and_enums(typ[2:], entry, f'{path}[{i}]')
+        return
+    schema = contract()['types'].get(typ)
+    if not isinstance(schema, dict) or not isinstance(value, dict):
+        return
+    if typ == 'core.CustomerParty' and not value.get('_id'):
+        raise ValueError(f'{path}._id: resolved customer required')
+    for key, entry in value.items():
+        if key in ('_id', 'barcodeId') and (not entry or entry == ObjectId('000000000000000000000000')):
+            raise ValueError(f'{path}.{key}: nonzero reference required')
+        enums = {
+            'customerType': (1, 2), 'registration': ('PENDING', 'COMPLETED'),
+            'transactionStatus': ('ACTIVE', 'VOIDED', 'REVERSED'),
+            'clearanceStatus': ('NOT_REQUIRED', 'OUTSTANDING', 'CLEARED'),
+            'reconciliationStatus': ('NOT_REQUIRED', 'OUTSTANDING', 'RECONCILED'),
+            'transactionType': ('INITIAL-PAYMENT', 'PAYMENT', 'SALES', 'EXPENSE', 'DISCOUNT',
+                                'SURCHARGE', 'TRANSFER', 'LOAN', 'LOAN-PAYMENT', 'LOAN-DECREASE',
+                                'REFUND', 'VOID', 'COMMISSION', 'OTHER', 'INVENTORY'),
+        }
+        allowed = enums.get(key)
+        if typ == 'income_statement.IncomeStatement' and key == 'status':
+            allowed = ('open', 'closing', 'closed')
+        if allowed and entry not in allowed:
+            raise ValueError(f'{path}.{key}: unsupported value {entry!r}')
+        if key in schema:
+            nested = schema[key].lstrip('*')
+            target = contract()['types'].get(nested)
+            if (isinstance(entry, dict) and key in {'branch', 'container', 'delivery', 'sender', 'receiver', 'invoice', 'incomeStatement', 'employee', 'supervisor', 'customer', 'status'}
+                    and isinstance(target, dict) and '_id' in target and '_id' not in entry):
+                raise ValueError(f'{path}.{key}._id: reference identity required')
+            _validate_references_and_enums(schema[key], entry, f'{path}.{key}')
 
 
 if __name__ == '__main__':

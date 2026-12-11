@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 from typing import Any, Dict
 
-from pg2mongo.contract import checked
+from pg2mongo.contract import checked, validate_document
+from pg2mongo.money import amount, balanced_accounts, cents
 from pg2mongo.utils import decimal_to_float, to_utc
 
 
@@ -12,8 +13,8 @@ def _build_account(row):
         '_id': int(row.get('account_chart_id') or 0),
         'name': row.get('account_chart_name') or row.get('account_chart_description') or '',
         'type': (row.get('account_type') or '').upper(),
-        'debit': decimal_to_float(row.get('debit') or 0),
-        'credit': decimal_to_float(row.get('credit') or 0),
+        'debit': amount(row.get('debit')),
+        'credit': amount(row.get('credit')),
         'sourceJournalId': int(row['id']),
     }
     if account['_id'] <= 0 or account['debit'] < 0 or account['credit'] < 0:
@@ -35,7 +36,7 @@ def build_journal_doc(row: Dict[str, Any]) -> Dict[str, Any]:
         'createdBy': {'_id': int(row.get('created_by_id') or 0)},
         'refNumber': row.get('ref_number') or '',
         'paymentMethod': {'_id': int(row.get('payment_method_id') or 0),
-                          'name': (row.get('payment_method_payment_type') or 'CASH').upper()},
+                          'name': (row.get('payment_method_payment_type') or 'CASH').strip().upper().replace(' ', '-').replace('_', '-')},
         'incomeStatement': {'_id': int(row.get('income_statement_id') or 0)},
         'rate': decimal_to_float(row.get('rate') or 0),
         'branch': {'_id': int(row.get('branch_id') or 0)},
@@ -49,13 +50,9 @@ def build_journal_doc(row: Dict[str, Any]) -> Dict[str, Any]:
         'sourceId': f"journal-transaction:{int(row.get('transaction_id') or 0)}",
         'sourceJournalIds': [int(row['id'])],
         'transactionBalance': decimal_to_float(row.get('open_balance_temp') or 0),
-        'transactionType': (row.get('transaction_type_description') or 'OTHER').upper(),
+        'transactionType': (row.get('transaction_type_description') or 'OTHER').strip().upper().replace(' ', '-').replace('_', '-'),
         'accounts': [account],
     }
-
-
-def _cents(value):
-    return Decimal(str(value)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
 
 
 def build_journal_transactions(rows):
@@ -71,28 +68,48 @@ def build_journal_transactions(rows):
         statements = {int(row.get('income_statement_id') or 0) for row in group} - {0}
         if len(statements) > 1:
             raise ValueError(f'Journal transaction {txn} has conflicting income statements')
+        for field in ('branch_id', 'invoice_id', 'payment_method_id', 'transaction_type_description', 'currency', 'rate'):
+            values = {row.get(field) for row in group if row.get(field) not in (None, '', 0)}
+            if len(values) > 1:
+                raise ValueError(f'Journal transaction {txn} has conflicting {field}')
+        if len({int(row['id']) for row in group}) != len(group):
+            raise ValueError(f'Journal transaction {txn} repeats a source line')
         doc = build_journal_doc(group[0])
         if statements:
             doc['incomeStatement'] = {'_id': next(iter(statements))}
         else:
             doc.pop('incomeStatement', None)
         accounts = [_build_account(row) for row in group]
-        debit = sum((_cents(a['debit']) for a in accounts), Decimal(0))
-        credit = sum((_cents(a['credit']) for a in accounts), Decimal(0))
-        if debit <= 0 or debit != credit:
-            raise ValueError(f'Unbalanced journal transaction {txn}: debit={debit}, credit={credit}')
+        debit = balanced_accounts(accounts)
         doc['accounts'] = accounts
         doc['sourceJournalIds'] = [int(row['id']) for row in group]
-        doc['transactionAmount'] = float(debit)
+        # Receipt amount excludes receivable/discount debits in INITIAL-PAYMENT.
+        # The API stores the customer's payment, not total balanced ledger turnover.
+        receipt = doc['transactionType'] in {'PAYMENT', 'INITIAL-PAYMENT'}
+        receipt_amount = sum((cents(a['debit']) for a in accounts if a['_id'] not in {2, 3}), Decimal(0))
+        doc['transactionAmount'] = float(receipt_amount if receipt else debit)
         doc['transactionBalance'] = 0.0
         doc['version'] = 1
         doc['transactionStatus'] = 'ACTIVE'
         doc['pendingChange'] = False
         doc['reconciliationStatus'] = 'OUTSTANDING'
         doc['autoReconciled'] = False
-        bank = doc['paymentMethod']['name'] in {'CHECK', 'CHEQUE', 'ZELLE', 'DEPOSIT', 'CREDIT-CARD', 'DEBIT-CARD', 'WIRE'}
-        financial = doc['transactionType'] not in {'DISCOUNT', 'SURCHARGE', 'VOID', 'REVERSAL'}
-        doc['clearanceStatus'] = 'OUTSTANDING' if bank and financial else 'NOT_REQUIRED'
-        # Never invent settlement or invoice-application evidence for old bank receipts.
+        # These are already-posted historical entries, not new deferred receipts.
+        # Imported invoice.payment/balance must not be applied for a second time.
+        doc['invoicePaymentApplied'] = receipt
+        doc['clearingRequired'] = False
+        doc['clearanceStatus'] = 'NOT_REQUIRED'
+        doc['clearedAt'] = None
+        doc['clearedBy'] = None
+        doc['reconciledAt'] = None
+        doc['reconciledBy'] = None
+        doc['paymentMethod']['name'] = {'CHEQUE': 'CHECK'}.get(
+            doc['paymentMethod']['name'], doc['paymentMethod']['name'])
+        if group[0].get('currency'):
+            doc['currency'] = group[0]['currency']
+        supervisor = int(group[0].get('supervisor_id') or 0)
+        if supervisor:
+            doc['employee'] = {'_id': supervisor, 'name': group[0].get('supervisor_name') or ''}
+        validate_document('journal', doc)
         docs.append(doc)
     return docs

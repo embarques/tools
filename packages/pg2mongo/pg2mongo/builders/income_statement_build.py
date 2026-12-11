@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pg2mongo.money import amount
+
 from pg2mongo.contract import checked
 
 from typing import Any, Dict, Optional
@@ -41,17 +43,17 @@ def build_income_statement_doc(row: Dict[str, Any]) -> Dict[str, Any]:
         "branch": branch,
         "rate": decimal_to_float(row.get("rate") or 0),
         "currency": row.get("currency") or "",
-        "status": (row.get("state") or "open").lower(),
+        "status": (row.get("state") or "open").strip().lower(),
         "summaryTotal": {
-            "invoices": decimal_to_float(row.get("invoice_total") or 0),
-            "receipts": decimal_to_float(row.get("receipt_total") or 0),
-            "otherIncomes": decimal_to_float(row.get("other_incomes") or 0),
-            "expenses": decimal_to_float(row.get("expenses") or 0),
-            "accountReceivables": decimal_to_float(row.get("account_receivable") or 0),
-            "discounts": decimal_to_float(row.get("discounts") or 0),
+            "invoices": amount(row.get("invoice_total")),
+            "receipts": amount(row.get("receipt_total")),
+            "otherIncomes": amount(row.get("other_incomes")),
+            "expenses": amount(row.get("expenses")),
+            "accountReceivables": amount(row.get("account_receivable")),
+            "discounts": amount(row.get("discounts")),
             # Current API BSON spelling
-            "accountsTransfer": decimal_to_float(row.get("accounts_transfer") or 0),
-            "loans": decimal_to_float(row.get("loans") or 0),
+            "accountsTransfer": amount(row.get("accounts_transfer")),
+            "loans": amount(row.get("loans")),
         },
         "createdAt": to_utc(row.get("time_created")),
         "updatedAt": to_utc(row.get("time_modified")),

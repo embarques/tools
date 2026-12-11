@@ -25,7 +25,7 @@ def build_employee_doc(row: Dict[str, Any]) -> Dict[str, Any]:
             secondary_type="business",
         ),
         "email": row.get("email") or "",
-        "active": True,
+        "active": bool(row.get("active", True)),
         "address": address,
     }
 

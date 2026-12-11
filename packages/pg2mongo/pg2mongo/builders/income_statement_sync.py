@@ -5,6 +5,8 @@ from typing import Iterable, Sequence
 import click
 from pymongo import UpdateOne
 
+from pg2mongo.contract import validate_record
+from pg2mongo.references import validate_reference_batch
 from pg2mongo import collections as cols
 from pg2mongo.builders.income_statement_build import build_income_statement_doc
 from pg2mongo.transfer.progress import TransferProgress
@@ -93,9 +95,12 @@ def upsert_income_statements(
     coll = mongo_client[mongo_db_name][cols.INCOME_STATEMENTS]
     ops: list[UpdateOne] = []
     count = 0
+    documents = []
 
     for row in rows:
         doc = build_income_statement_doc(row)
+        validate_record("income_statement", doc)
+        documents.append(doc)
         count += 1
         if progress:
             branch = doc.get("branch") or {}
@@ -119,11 +124,12 @@ def upsert_income_statements(
         ops.append(
             UpdateOne(
                 {"_id": doc["_id"]},
-                {"$set": doc, "$unset": {"supervisor": ""}},
+                {"$set": doc, "$unset": {"supervisor": "", **{key: "" for key in ("container", "delivery") if key not in doc}}},
                 upsert=True,
             )
         )
 
+    validate_reference_batch(mongo_client[mongo_db_name], "income_statement", documents)
     if not dry_run and ops:
         coll.bulk_write(ops, ordered=False)
         if verbose:

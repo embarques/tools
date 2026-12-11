@@ -7,6 +7,7 @@ import click
 from pymongo import UpdateOne
 from pymongo.database import Database
 
+from pg2mongo.contract import validate_record
 from pg2mongo import collections as cols
 from pg2mongo.builders.city_build import build_city_doc
 from pg2mongo.builders.invoice_description_build import build_invoice_description_doc
@@ -161,6 +162,7 @@ def import_table(
     with progress:
         for row in rows:
             doc = spec.build_doc(row)
+            validate_record(spec.pg_table, doc)
             hint = f"_id={doc.get('_id')} name={doc.get('name', '')!r}"
             progress.step(hint, emit=bool(verbose))
             if progress.enabled(4):

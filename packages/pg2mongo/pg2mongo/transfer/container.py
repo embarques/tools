@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pg2mongo.contract import validate_record
+
 from datetime import datetime, date, time, timezone
 from typing import Optional
 
@@ -216,6 +218,7 @@ def container_cmd(
         with progress:
             for row in rows:
                 doc = build_container_doc(row)
+                validate_record("container", doc)
                 doc_id = doc.pop("_id")
                 hint = f"id={doc_id} name={doc.get('name')}"
                 if progress.enabled(2):
