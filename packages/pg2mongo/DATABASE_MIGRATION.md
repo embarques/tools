@@ -25,19 +25,21 @@ In a second terminal, from the API repository:
 
 ```sh
 go build -o /tmp/emsys-cli ./cmd/cli
-export APP_ENV=codex
+export APP_ENV=development
 ```
 
-Configure the API's private `.env.codex` with your staging MongoDB connection,
+Configure the API's normal private `.env` file with your MongoDB connection,
 company registry database and Firebase credentials. The API and importer must use
 the same MongoDB server. Keep the registry separate from the company database.
+For a production-configured CLI, use your deployment environment instead:
+`APP_ENV=production` reads environment variables directly rather than loading `.env`.
 
 ## 3. Create the company
 
 In the API terminal:
 
 ```sh
-/tmp/emsys-cli tenant create --name 'Example Shipping' --db-name emsys_codex_test
+/tmp/emsys-cli tenant create --name 'Example Shipping' --db-name example_shipping
 ```
 
 This creates the company, permissions, roles, accounts, statuses and indexes.
@@ -58,7 +60,7 @@ schema_name = "public"
 
 [mongo]
 uri = "mongodb://127.0.0.1:27017/?replicaSet=rs0"
-db = "emsys_codex_test"
+db = "example_shipping"
 username = ""
 password = ""
 
@@ -69,16 +71,14 @@ upsert_key = "oldID"
 Replace the connection details. `mongo.db` must match the company database from
 Step 3, **not** the registry database. Use your existing source views/schema.
 
-## 5. Set the years and check connections
+## 5. Set the date range and check connections
 
 Back in the tools terminal:
 
 ```sh
 export MIGRATION_CONFIG='/tmp/company-migration.toml'
-export START_YEAR=2022
-export END_YEAR=2025
-export START_DATE="${START_YEAR}-01-01"
-export END_DATE="${END_YEAR}-12-31"
+export START_DATE='2022-01-01'
+export END_DATE='2025-12-31'
 
 pg2mongo -c "$MIGRATION_CONFIG" test-connection
 pg2mongo -c "$MIGRATION_CONFIG" check-target --setup-only
@@ -98,8 +98,11 @@ pg2mongo -c "$MIGRATION_CONFIG" transfer user
 pg2mongo -c "$MIGRATION_CONFIG" transfer tables --tables city,invoice_description
 pg2mongo -c "$MIGRATION_CONFIG" transfer customer --start-date 1900-01-01 --end-date "$END_DATE"
 pg2mongo -c "$MIGRATION_CONFIG" transfer container --start-date 1900-01-01 --end-date "$END_DATE"
-pg2mongo -c "$MIGRATION_CONFIG" transfer delivery --start-year 1900 --end-year "$END_YEAR"
+pg2mongo -c "$MIGRATION_CONFIG" transfer delivery --start-year 1900 --end-year "${END_DATE%%-*}"
 ```
+
+The delivery command accepts years only, so `${END_DATE%%-*}` extracts the year
+from `END_DATE`; you do not set a separate year variable.
 
 Then import all supported company records for your selected range:
 
