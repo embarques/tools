@@ -5,9 +5,9 @@ Follow these steps in order. Example: migrate **Example Shipping**, importing
 Start with a copied PostgreSQL database and an empty MongoDB tenant on a replica set.
 
 Run these commands in Bash (available on macOS and Ubuntu; use Git Bash on Windows,
-or install Bash on another OS). Install Python 3.10+ and Go matching the API's
+or install Bash on another OS). Install Python 3.10+, Rust/Cargo and Go matching the API's
 `go.mod`. If your Python 3 command is `python` rather than `python3`, use that name
-in Step 1. Both command-line tools must be available through `PATH`.
+in Step 1. The command-line tools must be available through `PATH`.
 
 1. **Install the import tool**
 
@@ -24,35 +24,50 @@ in Step 1. Both command-line tools must be available through `PATH`.
 
    Use the importer version containing PR #3 or its merged changes.
 
-2. **Install `emsys-cli` on your PATH**
+2. **Install the Rust CLI and the database administration tool**
 
-   In a second terminal, from the API repository:
+   `emsys-cli` is the Rust application in the standalone `emsys-cli` repository.
+   From that repository, install it on PATH:
+
+   ```sh
+   cargo install --path . --locked
+   export PATH="$HOME/.cargo/bin:$PATH"
+   emsys-cli --help
+   ```
+
+   The Rust CLI currently supports authentication and income operations. Database
+   onboarding still uses the Go API's administrative commands. In a second
+   terminal, from the **API repository**, install those as `emsys-admin` so they
+   do not replace the Rust `emsys-cli`:
 
    ```sh
    export EMSYS_BIN="$HOME/.local/bin"
    mkdir -p "$EMSYS_BIN"
-   go build -o "$EMSYS_BIN/emsys-cli$(go env GOEXE)" ./cmd/cli
+   go build -o "$EMSYS_BIN/emsys-admin$(go env GOEXE)" ./cmd/cli
    export PATH="$EMSYS_BIN:$PATH"
-   emsys-cli --help
+   emsys-admin --help
    export APP_ENV=development
    ```
 
-   Keep this bin directory in your user PATH permanently using your shell startup
-   file or OS environment settings. `go env GOEXE` adds `.exe` on Windows; the
-   migration commands below are always `emsys-cli`, with no executable path.
+   Keep both bin directories in your user PATH through your shell startup file or
+   OS environment settings. The executable suffix is handled for Windows.
 
-   Configure the API's normal private `.env` file with your MongoDB connection,
-   company registry database and Firebase credentials. The API and importer must use
-   the same MongoDB server. Keep the registry separate from the company database.
-   For a production-configured CLI, use your deployment environment instead:
-   `APP_ENV=production` reads environment variables directly rather than loading `.env`.
+   Configure the **API repository's** private `.env` with your MongoDB connection,
+   company registry database and Firebase administration credentials. API and
+   importer must use the same MongoDB server; keep registry and company databases
+   separate. Production administration uses the configured deployment environment:
+   `APP_ENV=production` reads environment variables directly rather than `.env`.
+
+   The Rust CLI has separate client configuration: `EMSYS_API_URL`,
+   `FIREBASE_WEB_API_KEY` and `FIREBASE_PROJECT_ID`. It talks to the API; it does
+   not connect to MongoDB or use Firebase service-account private keys.
 
 3. **Create the company**
 
    In the API terminal:
 
    ```sh
-   emsys-cli tenant create --name 'Example Shipping' --db-name example_shipping
+   emsys-admin tenant create --name 'Example Shipping' --db-name example_shipping
    ```
 
    This creates the company, permissions, roles, accounts, statuses and indexes.
@@ -145,7 +160,7 @@ in Step 1. Both command-line tools must be available through `PATH`.
 
    ```sh
    export COMPANY_ID='YOUR_COMPANY_OBJECTID'
-   emsys-cli db migrate --company "$COMPANY_ID"
+   emsys-admin db migrate --company "$COMPANY_ID"
    ```
 
    Compare invoice counts, payments and balances with the source for the same selected
@@ -157,16 +172,22 @@ in Step 1. Both command-line tools must be available through `PATH`.
    Replace branch `1` with the correct imported branch ID:
 
    ```sh
-   emsys-cli user create --company "$COMPANY_ID" --uid 'FIREBASE_UID' --email 'admin@example.com' --role-name Administrador --branch-id 1
+   emsys-admin user create --company "$COMPANY_ID" --uid 'FIREBASE_UID' --email 'admin@example.com' --role-name Administrador --branch-id 1
    ```
 
    If the tenant user was created but Firebase linking failed, recover it with:
 
    ```sh
-   emsys-cli user sync-firebase --company "$COMPANY_ID" --uid 'FIREBASE_UID'
+   emsys-admin user sync-firebase --company "$COMPANY_ID" --uid 'FIREBASE_UID'
    ```
 
-   Restart/reload the API using your normal deployment procedure, then log in.
+   Restart/reload the API using your normal deployment procedure, then log in to
+   the portal. To sign into the Rust CLI after configuring its client environment:
+
+   ```sh
+   emsys-cli auth login
+   emsys-cli auth status
+   ```
 
 9. **Link the administrator to an employee**
 
