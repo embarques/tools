@@ -160,8 +160,22 @@ def operations_cli(settings):
     value = settings.transfer.employee_cli
     exe = shutil.which(str(Path(value).expanduser())) if value else None
     if not exe:
-        raise ValueError("Set transfer.employee_cli to the executable built from emsys-api (Go operations CLI)")
-    return exe
+        raise ValueError("Install the migration helper from emsys-api with make install-ops (or set transfer.employee_cli to its path)")
+    return str(Path(exe).resolve())
+
+
+def verify_operations_cli(exe):
+    """Reject the Rust client and older checkout-dependent helpers before writes."""
+    message = ("Install the current EMSYS migration helper from API dev with make install-ops; "
+               "use emsys-ops, not the Rust emsys-cli, in transfer.employee_cli")
+    try:
+        result = subprocess.run([exe, "db", "seed-catalog"], capture_output=True, text=True, timeout=15)
+        payload = json.loads(result.stdout) if result.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        raise ValueError(message) from None
+    if (not isinstance(payload, dict) or payload.get("embedded") is not True
+            or any(type(payload.get(key)) is not int or payload[key] <= 0 for key in ("permissions", "roles"))):
+        raise ValueError(message)
 
 
 def run_operations(settings, company_id, input_path, *, apply=False):

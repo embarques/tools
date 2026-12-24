@@ -10,8 +10,10 @@ From **emsys-api**:
 ```bash
 git switch dev
 git pull --ff-only
-make install-cli
+make install-ops
 ```
+
+The installed migration helper is `emsys-ops`; it is separate from the Rust `emsys-cli` and does not need the API source checkout at runtime.
 
 From **tools/packages/pg2mongo**:
 
@@ -25,11 +27,11 @@ python -m pip install -e .
 
 ## 2. Create the company
 
-From **emsys-api**, using the API's existing target `.env`:
+From a directory containing the intended target `.env` (for example the API repository, if present):
 
 ```bash
-emsys-cli db ping
-emsys-cli tenant create --name "COMPANY_NAME" --db-name COMPANY_DB
+emsys-ops db ping
+emsys-ops tenant create --name "COMPANY_NAME" --db-name COMPANY_DB
 ```
 
 Save the company ObjectID. Do not create or drop a database manually.
@@ -61,11 +63,11 @@ base_url = "https://YOUR_LEGACY_API_HOST"
 
 [api]
 base_url = "https://YOUR_TARGET_API_HOST/v1"
-project_dir = "/path/to/emsys-api"
 # access_token = "FIREBASE_ID_TOKEN"
 ```
 
-Use the actual imported branch ID, authorized Firebase Admin SDK file, API checkout and URLs. Keep db.toml private. (The API checkout is discovered automatically when it is under a parent directory as `emsys-api`.)
+Use the actual imported branch ID and authorized Firebase Admin SDK file.
+`legacy.base_url` reads the legacy catalogs; `api.base_url` writes predefined routes and invoice descriptions through the new API. Keep db.toml private. Remove the old `api.project_dir` and any `transfer.employee_cli = "/usr/local/bin/emsys-cli"` setting; the new helper path is automatic.
 You do **not** need to set extract paths or create export files; remove old
 placeholder `*_extract` settings, or keep real frozen file overrides if desired.
 
@@ -179,7 +181,7 @@ pg2mongo transfer pickup
 pg2mongo transfer user-activity --start-date 2026-11-01 --end-date 2026-11-30
 ```
 
-After individual imports, run `emsys-cli db migrate --company COMPANY_OBJECT_ID` from the API repository.
+After individual imports, run `emsys-ops db migrate --company COMPANY_OBJECT_ID` with the intended target MongoDB configuration.
 
 Add `--dry-run` to any individual command to validate without target writes.
 If an error occurs, correct it and retry using the same dates and snapshots.
@@ -196,10 +198,10 @@ identity using the authorized API/Portal identity workflow, preserving its
 legacy ID, branch, role and active employee link. Retry with the same verified
 identity. If a distinct authorized bootstrap administrator is needed, configure
 that identity under `[admin]` for preparation; don't rename an existing user or
-grant another company's identity access. After explicit reconciliation, from the API repository:
+grant another company's identity access. After explicit reconciliation, using the intended target MongoDB and Firebase configuration:
 
 ```bash
-emsys-cli user sync-firebase --company COMPANY_OBJECT_ID --uid ADMIN_FIREBASE_UID
+emsys-ops user sync-firebase --company COMPANY_OBJECT_ID --uid ADMIN_FIREBASE_UID
 ```
 
 Reconcile other unmapped employees instead of bypassing the employee review.
@@ -208,7 +210,7 @@ workflows in rehearsal. Open today's closeout through the Portal before launch.
 
 ## Reference: Administrator preparation recovery
 
-Use the current `dev` revisions of both repositories and rebuild `emsys-cli`
+Use the current `dev` revisions of both repositories and reinstall `emsys-ops`
 as shown in step 1 before retrying a failed preparation. The command checks the
 registered company ID, verifies the Firebase UID/email, and merges the existing
 Firestore profile without deleting unrelated fields. A profile or Auth claim

@@ -50,7 +50,7 @@ uid = "EXISTING_TENANT_ADMIN_UID"
 
 [transfer]
 upsert_key = "oldID"
-employee_cli = "/absolute/path/to/emsys-api/bin/emsys-cli"
+employee_cli = "/usr/local/bin/emsys-ops"
 employee_extract = "/restricted/storage/employees.json"
 # employee_actor_uid = "EXISTING_TENANT_USER_UID" # Optional override for a separate audit actor
 employee_reconciled_existing = false

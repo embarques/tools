@@ -218,14 +218,16 @@ def migrate_tenant(settings, company_id):
     """After dependent records are loaded, reconcile through the API operations CLI."""
     import os
     import subprocess
-    from pg2mongo.employee_import import operations_cli
+    from pg2mongo.employee_import import operations_cli, verify_operations_cli
 
     uri = settings.mongo.build_uri()
     env = {key: value for key, value in os.environ.items()
            if not key.startswith("MONGO") and key != "DATABASE_NAME"}
     env.update(APP_ENV="production", MONGO_URI=uri, MONGODB_URI=uri,
                MONGO_CLIENT_DATABASE=settings.mongo.registry_db)
-    result = subprocess.run([operations_cli(settings), "db", "migrate", "--company", company_id],
+    exe = operations_cli(settings)
+    verify_operations_cli(exe)
+    result = subprocess.run([exe, "db", "migrate", "--company", company_id],
                             env=env, capture_output=True, text=True, check=False)
     if result.returncode:
-        raise ValueError(f"emsys-cli db migrate returned exit code {result.returncode}; rerun against the same tenant")
+        raise ValueError(f"emsys-ops db migrate returned exit code {result.returncode}; rerun against the same tenant")

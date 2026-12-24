@@ -6,7 +6,7 @@ import click
 from pg2mongo.clients import connect_mongo, connect_postgres
 from pg2mongo.cli.context import resolve_verbose, verbose_option
 from pg2mongo.dates import parse_user_date
-from pg2mongo.employee_import import operations_cli
+from pg2mongo.employee_import import operations_cli, verify_operations_cli
 from pg2mongo.employee_mapping import resolve_company
 from pg2mongo.transfer.common import resolve_settings_from_ctx
 from pg2mongo.source_snapshot import snapshot_directory
@@ -15,7 +15,7 @@ from pg2mongo.user_activity_import import import_user_activities, load_activity_
 
 
 def activity_input(settings, input_path, *, validate=True, start_date=None, end_date=None, verbose=False):
-    operations_cli(settings)
+    verify_operations_cli(operations_cli(settings))
     if input_path and (start_date or end_date):
         raise ValueError("Choose a frozen --input or a PostgreSQL date window, not both")
     value = input_path or (settings.transfer.user_activity_extract if not (start_date or end_date) else "")

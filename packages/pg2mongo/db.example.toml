@@ -43,8 +43,8 @@ page_size = 100
 # Private automatically managed source snapshots; choose a new directory for a new cutoff.
 snapshot_dir = "~/.pg2mongo/snapshots"
 upsert_key = "oldID"
-# Use the Go operations CLI built from emsys-api, not the standalone Rust CLI.
-employee_cli = "/usr/local/bin/emsys-cli"
+# Optional: override the migration helper path (installed by make install-ops).
+# employee_cli = "/usr/local/bin/emsys-ops"
 # employee_extract = "/restricted/path/employees.json"
 # employee_actor_uid = "" # Optional distinct audit actor; defaults to admin.uid
 
@@ -66,4 +66,3 @@ pickup_actor_uid = "" # Optional verified tenant User UID for unresolved legacy 
 # Paste an authorized tenant Firebase ID token here or use EMSYS_API_TOKEN.
 # access_token = ""
 base_url = "https://YOUR_API_HOST/v1"
-# project_dir = "/path/to/emsys-api" # Required if checkout cannot be discovered automatically.

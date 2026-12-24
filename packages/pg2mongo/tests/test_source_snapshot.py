@@ -70,7 +70,8 @@ def test_open_and_completed_pickup_capture(tmp_path, monkeypatch):
 
 def test_activity_date_window_exports_only_once_and_imports(tmp_path, monkeypatch):
     settings = settings_for(tmp_path)
-    monkeypatch.setattr(user_activity, "operations_cli", lambda settings: "emsys-cli")
+    monkeypatch.setattr(user_activity, "operations_cli", lambda settings: "emsys-ops")
+    monkeypatch.setattr(user_activity, "verify_operations_cli", lambda exe: None)
     monkeypatch.setattr(user_activity, "connect_postgres", lambda *a, **k: MagicMock())
     monkeypatch.setattr(user_activity, "resolve_settings_from_ctx", lambda *a, **k: settings)
     monkeypatch.setattr(user_activity, "connect_mongo", lambda *a, **k: MagicMock())

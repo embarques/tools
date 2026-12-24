@@ -17,7 +17,7 @@ def setup_errors(db):
             errors.append(f'{collection}: missing API seed; run tenant create/db seed first')
     indexes = db[cols.INVOICES].index_information()
     if not any(i.get('unique') and not i.get('sparse') and not i.get('partialFilterExpression') and i.get('key') == [('number', 1)] for i in indexes.values()):
-        errors.append('invoices: missing API unique number index; run emsys-cli db migrate')
+        errors.append('invoices: missing API unique number index; run emsys-ops db migrate')
     return errors
 
 

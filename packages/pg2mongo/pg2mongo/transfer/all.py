@@ -283,7 +283,7 @@ def all_cmd(
 
     if not dry_run and any(name == "container" for name, _ in TRANSFER_STEPS):
         if limit:
-            click.echo(f"Limited import: after completing all dependent records, run emsys-cli db migrate --company {company_id}")
+            click.echo(f"Limited import: after completing all dependent records, run emsys-ops db migrate --company {company_id}")
         else:
             click.echo("Reconciling tenant fields, indexes and container sequences using EMSYS API CLI")
             try:

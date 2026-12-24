@@ -68,7 +68,6 @@ class MongoConfig(BaseModel):
 
 
 class APIConfig(BaseModel):
-    project_dir: str = ""  # EMSYS API source checkout for provisioning/seed assets.
     base_url: str = ""
     access_token: SecretStr = SecretStr("")
 
@@ -99,7 +98,7 @@ class TransferConfig(BaseModel):
     customer_extract: str = ""
     employee_extract: str = ""
     employee_actor_uid: str = ""
-    employee_cli: str = "/usr/local/bin/emsys-cli"
+    employee_cli: str = "/usr/local/bin/emsys-ops"
     employee_reconciled_existing: bool = False
     invoice_description_extract: str = ""
     invoice_description_exclusions: dict[int, str] = Field(default_factory=dict)

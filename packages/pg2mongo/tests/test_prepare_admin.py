@@ -115,12 +115,15 @@ def fake_target(config, tmp_path):
 
 def test_prepare_uses_exact_target_and_verified_api_command(fake_target, tmp_path, monkeypatch, capsys):
     client, settings, db, registry = fake_target
-    monkeypatch.setattr(module, "operations_cli", lambda s: "/usr/local/bin/emsys-cli")
-    monkeypatch.setattr(module, "api_project_dir", lambda s: tmp_path)
+    monkeypatch.setattr(module, "operations_cli", lambda s: "/usr/local/bin/emsys-ops")
     monkeypatch.setattr(module, "administrator_errors", lambda d, u: [])
     result = {"company": {"id": COMPANY}, "database": "acmedb", "firebaseLinked": True,
               "administrator": {"uid": "acme-uid", "email": "admin@example.com", "branch": {"id": 7}}}
-    command = Mock(return_value=SimpleNamespace(returncode=0, stdout=json.dumps(result), stderr=""))
+    def execute(args, **kwargs):
+        if args[2] == "seed-catalog":
+            return SimpleNamespace(returncode=0, stdout='{"embedded":true,"permissions":200,"roles":2}', stderr="")
+        return SimpleNamespace(returncode=0, stdout=json.dumps(result), stderr="")
+    command = Mock(side_effect=execute)
     monkeypatch.setattr(module.subprocess, "run", command)
     monkeypatch.setenv("MONGODB_URI", "mongodb://wrong-target")
     monkeypatch.setenv("MONGO_CLIENT_DATABASE", "wrong-registry")
@@ -133,8 +136,9 @@ def test_prepare_uses_exact_target_and_verified_api_command(fake_target, tmp_pat
         "Validating EMSYS preparation response...",
         "Verifying administrator permissions, branch and employee link...",
     ]
+    assert command.call_args_list[0].args[0] == ["/usr/local/bin/emsys-ops", "db", "seed-catalog"]
     args = command.call_args.args[0]
-    assert args[:3] == ["/usr/local/bin/emsys-cli", "db", "prepare"]
+    assert args[:3] == ["/usr/local/bin/emsys-ops", "db", "prepare"]
     assert args[args.index("--name") + 1] == "Acme"
     assert args[args.index("--db-name") + 1] == "acmedb"
     assert args[args.index("--expected-company-id") + 1] == COMPANY
@@ -145,10 +149,10 @@ def test_prepare_uses_exact_target_and_verified_api_command(fake_target, tmp_pat
     assert env["MONGO_URI"] == env["MONGODB_URI"] == settings.mongo.build_uri()
     assert env["MONGO_CLIENT_DATABASE"] == "clientdb"
     assert env["APP_ENV"] == "production"
-    assert command.call_args.kwargs["cwd"] == tmp_path
+    assert "cwd" not in command.call_args.kwargs
+    assert not (tmp_path / "emsys-api").exists()
     # A mismatched response cannot be reported as success.
     result["company"]["id"] = "other-tenant"
-    command.return_value.stdout = json.dumps(result)
     with pytest.raises(ValueError, match="does not match"):
         module.prepare_administrator(client, settings, settings.admin)
 
@@ -176,21 +180,18 @@ def test_employee_operations_uses_configured_admin_as_actor(config, monkeypatch)
     settings = load_settings(None)
     command = Mock(return_value=SimpleNamespace(returncode=0, stdout="{}", stderr=""))
     monkeypatch.setattr(employee_import.subprocess, "run", command)
-    monkeypatch.setattr(employee_import, "operations_cli", lambda s: "/usr/local/bin/emsys-cli")
+    monkeypatch.setattr(employee_import, "operations_cli", lambda s: "/usr/local/bin/emsys-ops")
     employee_import.run_operations(settings, COMPANY, Path("employees.json"), apply=True)
     args = command.call_args.args[0]
     assert args[args.index("--actor-uid") + 1] == "acme-uid"
 
 
-def test_api_checkout_discovery(config, tmp_path):
+def test_old_project_dir_is_ignored_and_helper_defaults_to_ops(config):
+    with config.open("a") as stream:
+        stream.write('\n[api]\nproject_dir = "/missing/legacy-checkout"\n')
     settings = load_settings(None)
-    api = tmp_path / "emsys-api"
-    api.mkdir()
-    (api / "go.mod").write_text("module github.com/embarques/emsys-api\n")
-    assert module.api_project_dir(settings) == api
-    settings.api.project_dir = str(tmp_path / "missing")
-    with pytest.raises(ValueError, match="api.project_dir"):
-        module.api_project_dir(settings)
+    assert not hasattr(settings.api, "project_dir")
+    assert settings.transfer.employee_cli == "/usr/local/bin/emsys-ops"
 
 
 def test_prepare_result_reports_json_contamination_without_leaking_output(config):
@@ -199,7 +200,7 @@ def test_prepare_result_reports_json_contamination_without_leaking_output(config
     with pytest.raises(ValueError, match="stdout is not a single JSON object") as error:
         module.validate_prepare_result(output, COMPANY, "acmedb", settings.admin)
     assert "private-uri" not in str(error.value)
-    assert "rebuild emsys-cli" in str(error.value)
+    assert "reinstall emsys-ops" in str(error.value)
 
 
 @pytest.mark.parametrize("path, value", [
@@ -226,14 +227,24 @@ def test_prepare_result_rejects_inconsistent_json_fields(config, path, value):
         module.validate_prepare_result(json.dumps(response), COMPANY, "acmedb", settings.admin)
 
 
-def test_prepare_rejects_old_cli_with_upgrade_instruction(fake_target, tmp_path, monkeypatch):
+@pytest.mark.parametrize("stdout,returncode", [
+    ("", 1),
+    ('{"embedded":false,"permissions":200,"roles":2}', 0),
+    ('{"embedded":true,"permissions":0,"roles":2}', 0),
+    ('{"embedded":true,"permissions":true,"roles":2}', 0),
+    ("not JSON", 0),
+])
+def test_prepare_rejects_old_or_wrong_cli_before_mutating(fake_target, monkeypatch, stdout, returncode):
     client, settings, _, _ = fake_target
-    monkeypatch.setattr(module, "operations_cli", lambda s: "/usr/local/bin/emsys-cli")
-    monkeypatch.setattr(module, "api_project_dir", lambda s: tmp_path)
-    monkeypatch.setattr(module.subprocess, "run", Mock(return_value=SimpleNamespace(
-        returncode=1, stdout="", stderr="Error: unknown flag: --expected-company-id")))
-    with pytest.raises(ValueError, match="Rebuild emsys-cli"):
+    monkeypatch.setattr(module, "operations_cli", lambda s: "/usr/local/bin/emsys-ops")
+    command = Mock(return_value=SimpleNamespace(returncode=returncode, stdout=stdout, stderr="private output"))
+    monkeypatch.setattr(module.subprocess, "run", command)
+    with pytest.raises(ValueError, match="make install-ops") as error:
         module.prepare_administrator(client, settings, settings.admin)
+    assert "private output" not in str(error.value)
+    command.assert_called_once()
+    assert command.call_args.args[0] == ["/usr/local/bin/emsys-ops", "db", "seed-catalog"]
+
 
 @pytest.mark.parametrize("timed_out", [False, True])
 def test_prepare_reports_while_cli_is_running_and_stops_reporter(tmp_path, monkeypatch, timed_out):
@@ -269,9 +280,9 @@ def test_prepare_reports_while_cli_is_running_and_stops_reporter(tmp_path, monke
 
     if timed_out:
         with pytest.raises(subprocess.TimeoutExpired):
-            module.run_prepare_command(["emsys-cli"], env={}, project=tmp_path)
+            module.run_prepare_command(["emsys-ops"], env={})
     else:
-        assert module.run_prepare_command(["emsys-cli"], env={}, project=tmp_path) is response
+        assert module.run_prepare_command(["emsys-ops"], env={}) is response
     assert messages
     assert all("Administrator preparation still running" in message for message in messages)
     assert all("private" not in message for message in messages)

@@ -187,7 +187,7 @@ If either side fails, the error is printed under that section (bad credentials, 
 
 ## 4. Initialize a new Mongo database
 
-Provision and seed the tenant with `emsys-cli tenant create` first. Importer setup only creates resume indexes and counters; application indexes are owned by `emsys-cli db migrate`.
+Provision and seed the tenant with `emsys-ops tenant create` first. Importer setup only creates resume indexes and counters; application indexes are owned by `emsys-ops db migrate`.
 
 Configure the tenant administrator under `[admin]` in db.toml. After importing branches and users, run `pg2mongo prepare-admin`; `pg2mongo check-target` reads the same configured UID. See [MIGRATION.md](MIGRATION.md) for the complete sequence.
 
@@ -385,7 +385,7 @@ pg2mongo -c db.toml transfer container --input /restricted/containers.json
 
 The full, unlimited `transfer all` runs the EMSYS tenant migration after
 dependent imports finish. For standalone or limited imports, run
-`emsys-cli db migrate --company <companyObjectID>` after all dependent data
+`emsys-ops db migrate --company <companyObjectID>` after all dependent data
 has been imported.
 
 ### Employees, users, branches (full sync)
