@@ -234,7 +234,7 @@ Run every entity in dependency order:
 
 **branch → city → user → employee → predefined-route → invoice-description → customer → container → delivery → income-statement → invoice → pickup → user-activity**
 
-Configure the legacy API and target company in db.toml. The full import requires a prepared audit user, the Go operations CLI and tenant ID token. Source files are captured automatically; optional frozen file overrides are supported.
+Configure the legacy API and target company in db.toml. The full import requires a prepared audit user, the Rust CLI with authorized platform session and tenant ID token. Source files are captured automatically; optional frozen file overrides are supported.
 
 #### Examples
 
@@ -391,7 +391,7 @@ has been imported.
 ### Employees, users, branches (full sync)
 
 Follow [Employee migration](docs/migrations/employees.md) to prepare the frozen extract,
-active catalogs, audit user, and Go operations CLI before running employee imports.
+active catalogs, audit user, and Rust CLI with authorized platform session before running employee imports.
 
 ```bash
 pg2mongo -c db.toml transfer employee
@@ -535,7 +535,7 @@ diff and update mappings/tests before refreshing the contract with
 The bundled `api_contract.json` records the reviewed API revision and exact source
 hashes, including local changes to those files.
 
-Imports use PostgreSQL and frozen legacy extracts with the reviewed contract. Employees and User Activity use the Go operations binary; predefined routes and invoice descriptions use the tenant HTTP API.
+Imports use PostgreSQL and frozen legacy extracts with the reviewed contract. Employees and User Activity use the Rust CLI calling authenticated platform endpoints; predefined routes and invoice descriptions use the tenant HTTP API.
 Every active document builder checks BSON names, nested types, numeric ranges,
 ObjectIDs, and date/array shapes against that contract. This is storage validation;
 it does not replace all API service rules or a staging database import.

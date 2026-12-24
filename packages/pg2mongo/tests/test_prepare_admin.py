@@ -44,6 +44,7 @@ branch_id = 7
 
 def test_admin_config_and_legacy_actor_override(config):
     settings = load_settings(None)
+    settings.api.base_url = "https://api.example.test/v1"
     assert settings.admin.name == "Acme Admin"
     assert settings.admin.branch_id == 7
     assert settings.employee_actor_uid == "acme-uid"
@@ -100,6 +101,7 @@ def test_prepare_requires_complete_identity_before_connecting(config, monkeypatc
 @pytest.fixture
 def fake_target(config, tmp_path):
     settings = load_settings(None)
+    settings.api.base_url = "https://api.example.test/v1"
     key = tmp_path / "firebase.json"
     key.touch()
     settings.admin.service_account = str(key)
@@ -115,8 +117,7 @@ def fake_target(config, tmp_path):
 
 def test_prepare_uses_exact_target_and_verified_api_command(fake_target, tmp_path, monkeypatch, capsys):
     client, settings, db, registry = fake_target
-    monkeypatch.setattr(module, "operations_cli", lambda s: "/usr/local/bin/emsys-cli")
-    monkeypatch.setattr(module, "api_project_dir", lambda s: tmp_path)
+    monkeypatch.setattr(module, "operations_arguments", lambda s: ["/usr/local/bin/emsys-cli"])
     monkeypatch.setattr(module, "administrator_errors", lambda d, u: [])
     result = {"company": {"id": COMPANY}, "database": "acmedb", "firebaseLinked": True,
               "administrator": {"uid": "acme-uid", "email": "admin@example.com", "branch": {"id": 7}}}
@@ -140,12 +141,13 @@ def test_prepare_uses_exact_target_and_verified_api_command(fake_target, tmp_pat
     assert args[args.index("--expected-company-id") + 1] == COMPANY
     assert args[args.index("--branch-id") + 1] == "7"
     assert args[args.index("--admin-uid") + 1] == "acme-uid"
-    assert args[args.index("--service-account") + 1] == settings.admin.service_account
+    assert "--service-account" not in args
     env = command.call_args.kwargs["env"]
-    assert env["MONGO_URI"] == env["MONGODB_URI"] == settings.mongo.build_uri()
-    assert env["MONGO_CLIENT_DATABASE"] == "clientdb"
-    assert env["APP_ENV"] == "production"
-    assert command.call_args.kwargs["cwd"] == tmp_path
+    assert not any(key.startswith("MONGO") for key in env)
+    assert "FIREBASE_SERVICE_ACCOUNT_JSON" not in env
+    assert "GOOGLE_APPLICATION_CREDENTIALS" not in env
+    assert env["EMSYS_API_URL"] == settings.api.base_url.rstrip("/").removesuffix("/v1")
+    assert command.call_args.kwargs["cwd"] == Path.cwd()
     # A mismatched response cannot be reported as success.
     result["company"]["id"] = "other-tenant"
     command.return_value.stdout = json.dumps(result)
@@ -171,30 +173,37 @@ def test_prepare_blocks_unsafe_targets(fake_target, monkeypatch, problem):
     command.assert_not_called()
 
 
-def test_employee_operations_uses_configured_admin_as_actor(config, monkeypatch):
+def test_employee_operations_guards_authenticated_actor_against_configured_admin(config, monkeypatch):
     from pg2mongo import employee_import
     settings = load_settings(None)
+    settings.api.base_url = "https://api.example.test/v1"
     command = Mock(return_value=SimpleNamespace(returncode=0, stdout="{}", stderr=""))
     monkeypatch.setattr(employee_import.subprocess, "run", command)
     monkeypatch.setattr(employee_import, "operations_cli", lambda s: "/usr/local/bin/emsys-cli")
     employee_import.run_operations(settings, COMPANY, Path("employees.json"), apply=True)
     args = command.call_args.args[0]
-    assert args[args.index("--actor-uid") + 1] == "acme-uid"
+    assert "--actor-uid" not in args
+    assert args[args.index("--expected-actor-uid") + 1] == "acme-uid"
 
 
-def test_api_checkout_discovery(config, tmp_path):
+def test_operations_environment_does_not_require_api_checkout(config, monkeypatch):
+    from pg2mongo.employee_import import operations_environment
     settings = load_settings(None)
-    api = tmp_path / "emsys-api"
-    api.mkdir()
-    (api / "go.mod").write_text("module github.com/embarques/emsys-api\n")
-    assert module.api_project_dir(settings) == api
-    settings.api.project_dir = str(tmp_path / "missing")
-    with pytest.raises(ValueError, match="api.project_dir"):
-        module.api_project_dir(settings)
+    settings.api.base_url = "https://api.example.test/v1"
+    settings.api.project_dir = "/missing/retired-go-checkout"
+    monkeypatch.setenv("MONGO_URI", "mongodb://wrong-host")
+    monkeypatch.setenv("FIREBASE_SERVICE_ACCOUNT_JSON", "private-key-path")
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", "private-key-path")
+    env = operations_environment(settings)
+    assert env["EMSYS_API_URL"] == settings.api.base_url.rstrip("/").removesuffix("/v1")
+    assert "MONGO_URI" not in env
+    assert "FIREBASE_SERVICE_ACCOUNT_JSON" not in env
+    assert "GOOGLE_APPLICATION_CREDENTIALS" not in env
 
 
 def test_prepare_result_reports_json_contamination_without_leaking_output(config):
     settings = load_settings(None)
+    settings.api.base_url = "https://api.example.test/v1"
     output = '{"level":"info","message":"private-uri"}\n{"database":"acmedb"}'
     with pytest.raises(ValueError, match="stdout is not a single JSON object") as error:
         module.validate_prepare_result(output, COMPANY, "acmedb", settings.admin)
@@ -212,6 +221,7 @@ def test_prepare_result_reports_json_contamination_without_leaking_output(config
 ])
 def test_prepare_result_rejects_inconsistent_json_fields(config, path, value):
     settings = load_settings(None)
+    settings.api.base_url = "https://api.example.test/v1"
     response = {"company": {"id": COMPANY}, "database": "acmedb", "firebaseLinked": True,
                 "administrator": {"uid": "acme-uid", "email": "admin@example.com", "branch": {"id": 7}}}
     module.validate_prepare_result(json.dumps(response), COMPANY, "acmedb", settings.admin)
@@ -228,8 +238,7 @@ def test_prepare_result_rejects_inconsistent_json_fields(config, path, value):
 
 def test_prepare_rejects_old_cli_with_upgrade_instruction(fake_target, tmp_path, monkeypatch):
     client, settings, _, _ = fake_target
-    monkeypatch.setattr(module, "operations_cli", lambda s: "/usr/local/bin/emsys-cli")
-    monkeypatch.setattr(module, "api_project_dir", lambda s: tmp_path)
+    monkeypatch.setattr(module, "operations_arguments", lambda s: ["/usr/local/bin/emsys-cli"])
     monkeypatch.setattr(module.subprocess, "run", Mock(return_value=SimpleNamespace(
         returncode=1, stdout="", stderr="Error: unknown flag: --expected-company-id")))
     with pytest.raises(ValueError, match="Rebuild emsys-cli"):

@@ -5,12 +5,13 @@ Replace the company ID, Firebase UID/email and dates with your actual values.
 
 ## 1. Install
 
-From **emsys-api**:
+From **emsys-cli** (the separate Rust repository):
 
 ```bash
 git switch dev
 git pull --ff-only
 make install-cli
+export PATH="/opt/emsys/bin:$PATH"
 ```
 
 From **tools/packages/pg2mongo**:
@@ -23,11 +24,16 @@ source .venv/bin/activate
 python -m pip install -e .
 ```
 
+Deploy the matching API revision before running these commands. The API image
+no longer includes a Go CLI. Remove or replace any previously installed Go binary;
+The importer rejects the retired executable before invoking migration work.
+
 ## 2. Create the company
 
-From **emsys-api**, using the API's existing target `.env`:
+Using the Rust CLI's target environment (`EMSYS_API_URL`, `FIREBASE_WEB_API_KEY`, `FIREBASE_PROJECT_ID`):
 
 ```bash
+emsys-cli auth login
 emsys-cli db ping
 emsys-cli tenant create --name "COMPANY_NAME" --db-name COMPANY_DB
 ```
@@ -51,7 +57,6 @@ name = "ADMIN_NAME"
 uid = "ADMIN_FIREBASE_UID"
 email = "ADMIN_EMAIL"
 branch_id = 1
-service_account = "/private/firebase-adminsdk.json"
 
 [legacy]
 base_url = "https://YOUR_LEGACY_API_HOST"
@@ -61,11 +66,17 @@ base_url = "https://YOUR_LEGACY_API_HOST"
 
 [api]
 base_url = "https://YOUR_TARGET_API_HOST/v1"
-project_dir = "/path/to/emsys-api"
 # access_token = "FIREBASE_ID_TOKEN"
 ```
 
-Use the actual imported branch ID, authorized Firebase Admin SDK file, API checkout and URLs. Keep db.toml private. (The API checkout is discovered automatically when it is under a parent directory as `emsys-api`.)
+Use the actual imported branch ID and URLs. Keep db.toml private. Firebase Admin SDK
+credentials belong only on the deployed API host. No API checkout is needed.
+In `[transfer]`, set `employee_cli = "emsys-cli"` (or the installed Rust path).
+Optionally set `cli_env_file = "/private/emsys-cli.env"` for the Rust Firebase
+configuration. Sign in with `emsys-cli --env /private/emsys-cli.env auth login`
+when using that file. `api.base_url` selects the API used by migration subprocesses,
+even if the environment file contains a different URL. `api.access_token` is for
+pg2mongo's own API requests; Rust refreshes its separately saved Firebase session.
 You do **not** need to set extract paths or create export files; remove old
 placeholder `*_extract` settings, or keep real frozen file overrides if desired.
 
@@ -84,7 +95,12 @@ pg2mongo transfer user
 pg2mongo prepare-admin
 ```
 
-Administrator preparation shows progress while the API CLI is running.
+Administrator preparation shows progress while Rust calls the deployed API.
+The trusted operator requires the exact Firebase `emsysOperations` grants for
+`db.prepare`, `db.migrate`, `db.import-legacy-employees` and
+`db.import-legacy-user-activities`, plus `db.ping`, `tenant.create`, `db.seed` and
+`user.sync-firebase` when used. Tenant Administrator roles do not grant platform
+access. The employee import actor must also exist in the selected tenant.
 
 Restart the API, log in as the administrator and set `api.access_token` in db.toml.
 
@@ -179,7 +195,7 @@ pg2mongo transfer pickup
 pg2mongo transfer user-activity --start-date 2026-11-01 --end-date 2026-11-30
 ```
 
-After individual imports, run `emsys-cli db migrate --company COMPANY_OBJECT_ID` from the API repository.
+After individual imports, run `emsys-cli db migrate --company COMPANY_OBJECT_ID` using the Rust CLI.
 
 Add `--dry-run` to any individual command to validate without target writes.
 If an error occurs, correct it and retry using the same dates and snapshots.
@@ -196,7 +212,7 @@ identity using the authorized API/Portal identity workflow, preserving its
 legacy ID, branch, role and active employee link. Retry with the same verified
 identity. If a distinct authorized bootstrap administrator is needed, configure
 that identity under `[admin]` for preparation; don't rename an existing user or
-grant another company's identity access. After explicit reconciliation, from the API repository:
+grant another company's identity access. After explicit reconciliation, using the Rust CLI:
 
 ```bash
 emsys-cli user sync-firebase --company COMPANY_OBJECT_ID --uid ADMIN_FIREBASE_UID
@@ -208,7 +224,7 @@ workflows in rehearsal. Open today's closeout through the Portal before launch.
 
 ## Reference: Administrator preparation recovery
 
-Use the current `dev` revisions of both repositories and rebuild `emsys-cli`
+Use the current `dev` revisions of the API, Rust CLI and tools repositories and rebuild `emsys-cli`
 as shown in step 1 before retrying a failed preparation. The command checks the
 registered company ID, verifies the Firebase UID/email, and merges the existing
 Firestore profile without deleting unrelated fields. A profile or Auth claim
@@ -232,9 +248,11 @@ pg2mongo --admin-uid ADMIN_FIREBASE_UID transfer all --start-date 2026-11-01 --e
 pg2mongo check-target --admin-uid ADMIN_FIREBASE_UID
 ```
 
-The configured administrator UID is the default employee migration audit actor.
-An existing `transfer.employee_actor_uid` can explicitly select a distinct
-authorized audit user. Historical pickup creator fallback stays opt-in through
+The configured administrator UID is the default expected employee migration audit
+actor. `transfer.employee_actor_uid` can assert a distinct authorized audit user.
+Before applying employee imports, sign in to the Rust CLI as that expected UID.
+The API derives the actual audit actor from authentication and rejects a mismatch;
+the importer cannot impersonate a configured UID. Historical pickup creator fallback stays opt-in through
 `transfer.pickup_actor_uid`; the CLI does not attribute unknown legacy actions
 to the administrator automatically.
 
@@ -252,7 +270,6 @@ name = "elk"
 uid = "ELK_FIREBASE_UID"
 email = "ELK_FIREBASE_EMAIL"
 branch_id = 1
-service_account = "/private/firebase-adminsdk.json"
 ```
 
 Use the actual Firebase identity and imported branch, not placeholder values.

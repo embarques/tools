@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import subprocess
 from threading import Event, Thread
@@ -15,7 +14,7 @@ from pg2mongo import collections as cols
 from pg2mongo.cli.context import admin_options, admin_overrides
 from pg2mongo.clients import connect_mongo
 from pg2mongo.config import AdminConfig
-from pg2mongo.employee_import import operations_cli
+from pg2mongo.employee_import import operations_arguments, operations_environment
 from pg2mongo.employee_mapping import resolve_company
 from pg2mongo.readiness import administrator_errors
 from pg2mongo.transfer.common import resolve_settings_from_ctx
@@ -41,20 +40,6 @@ def run_prepare_command(args, *, env, project):
     finally:
         finished.set()
         reporter.join()
-
-
-def api_project_dir(settings):
-    configured = settings.api.project_dir.strip()
-    if configured:
-        candidates = [Path(configured).expanduser().resolve()]
-    else:
-        candidates = [p for parent in (Path.cwd(), *Path.cwd().parents)
-                      for p in (parent, parent / "emsys-api")]
-    for path in candidates:
-        module = path / "go.mod"
-        if module.is_file() and "module github.com/embarques/emsys-api" in module.read_text().splitlines():
-            return path
-    raise ValueError("Set api.project_dir to the EMSYS API checkout (required for API seeding)")
 
 
 def validate_admin(admin):
@@ -83,29 +68,19 @@ def prepare_administrator(client, settings, admin):
     collision = db[cols.USERS].find_one({"email": email, "uid": {"$ne": uid}})
     if collision:
         raise ValueError("Administrator email belongs to another tenant user; reconcile that identity explicitly")
-    project = api_project_dir(settings)
-    args = [str(Path(operations_cli(settings)).resolve()), "db", "prepare", "--name", name,
+    args = operations_arguments(settings) + ["db", "prepare", "--name", name,
             "--db-name", settings.mongo.db, "--resume", "--expected-company-id", company_id,
             "--branch-id", str(admin.branch_id),
             "--admin-uid", uid, "--admin-email", email, "--admin-name", admin.name.strip()]
-    if admin.service_account.strip():
-        key = Path(admin.service_account).expanduser().resolve()
-        if not key.is_file():
-            raise ValueError("Configured admin.service_account file does not exist")
-        args += ["--service-account", str(key)]
-    elif not os.environ.get("FIREBASE_SERVICE_ACCOUNT_JSON"):
-        raise ValueError("Set admin.service_account to the authorized Firebase Admin SDK JSON path")
+    # Firebase Admin SDK credentials are configured only on the API server.
+    # Legacy admin.service_account configuration is no longer passed to the CLI.
     uri = settings.mongo.build_uri()
-    # Never let a different API checkout's .env select another Mongo cluster or registry.
-    env = {key: value for key, value in os.environ.items()
-           if not key.startswith("MONGO") and key != "DATABASE_NAME"}
-    env.update(APP_ENV="production", MONGO_URI=uri, MONGODB_URI=uri,
-               MONGO_CLIENT_DATABASE=settings.mongo.registry_db)
+    env = operations_environment(settings)
     click.echo("Preparing tenant database, administrator and Firebase profile...", err=True)
-    result = run_prepare_command(args, env=env, project=project)
+    result = run_prepare_command(args, env=env, project=Path.cwd())
     if result.returncode:
         if "unknown flag: --expected-company-id" in result.stderr:
-            raise ValueError("Rebuild emsys-cli from API dev (make install-cli) before administrator preparation")
+            raise ValueError("Rebuild emsys-cli from the Rust emsys-cli dev repository (make install-cli) before administrator preparation")
         error = result.stderr.strip().replace(uri, "[redacted Mongo URI]")
         if settings.mongo.password:
             error = error.replace(settings.mongo.password, "[redacted]")
@@ -153,10 +128,12 @@ def validate_prepare_result(stdout, company_id, database, admin):
 
 @click.command("prepare-admin")
 @admin_options
-@click.option("--service-account", type=click.Path(dir_okay=False), help="Override admin.service_account.")
+@click.option("--service-account", type=click.Path(dir_okay=False), help="Retired: configure Firebase credentials on the API server.")
 @click.pass_context
 def prepare_admin_cmd(ctx, service_account, **flags):
     """Prepare a registered tenant's configured administrator and linked employee."""
+    if service_account is not None:
+        raise click.ClickException("--service-account is retired; configure Firebase administration credentials on the API server")
     settings = resolve_settings_from_ctx(ctx)
     admin = AdminConfig(**{**settings.admin.model_dump(), **admin_overrides(**flags),
                            **({"service_account": service_account} if service_account is not None else {})})

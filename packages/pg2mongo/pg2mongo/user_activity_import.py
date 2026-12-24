@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import math
-import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -14,7 +13,7 @@ import tempfile
 from bson import ObjectId
 
 from pg2mongo import collections as cols
-from pg2mongo.employee_import import operations_cli, write_report
+from pg2mongo.employee_import import operations_arguments, operations_environment, write_report
 
 MAX_ROWS = 1000
 MAX_BYTES = 16 << 20
@@ -177,17 +176,12 @@ def existing_activities(db, rows):
 
 
 def run_activity_operations(settings, company_id, raw, *, apply):
-    """Go CLI is the sole writer/classifier; immutable private file avoids TOCTOU."""
-    uri = settings.mongo.build_uri()
-    env = {key: value for key, value in os.environ.items()
-           if not key.startswith("MONGO") and key != "DATABASE_NAME"}
-    env.update(APP_ENV="production", MONGO_URI=uri, MONGODB_URI=uri,
-               MONGO_CLIENT_DATABASE=settings.mongo.registry_db)
-    exe = operations_cli(settings)
+    """Rust forwards the immutable batch; the authenticated API owns writes/classification."""
+    env = operations_environment(settings)
     with tempfile.TemporaryDirectory(prefix="pg2mongo-activity-") as directory:
         path = Path(directory) / "batch.json"
         path.write_bytes(raw)
-        args = [exe, "db", "import-legacy-user-activities", "--company", company_id, "--input", str(path)]
+        args = operations_arguments(settings) + ["db", "import-legacy-user-activities", "--company", company_id, "--input", str(path)]
         if apply:
             args.append("--apply")
         try:
