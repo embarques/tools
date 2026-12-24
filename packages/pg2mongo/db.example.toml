@@ -32,18 +32,11 @@ email = ""
 # branch_id = 1
 service_account = "/private/firebase-adminsdk.json"
 
-[legacy]
-# Frozen legacy API server root, without /api. Use the actual authorized session.
-base_url = "https://YOUR_LEGACY_HOST"
-# authorization = "Bearer YOUR_LEGACY_TOKEN" # Or the actual source Authorization header
-# cookie = "sessionid=YOUR_LEGACY_SESSION" # Only if the source uses cookies
-page_size = 100
-
 [transfer]
 # Private automatically managed source snapshots; choose a new directory for a new cutoff.
 snapshot_dir = "~/.pg2mongo/snapshots"
 upsert_key = "oldID"
-# Use the Go operations CLI built from emsys-api, not the standalone Rust CLI.
+# Use the native Rust CLI installed with make install-cli.
 employee_cli = "emsys-cli"
 # cli_env_file = "/private/emsys-cli.env"
 # employee_extract = "/restricted/path/employees.json"
@@ -52,7 +45,7 @@ employee_cli = "emsys-cli"
 # Set true only after reviewing any existing, unmapped target employees.
 employee_reconciled_existing = false
 
-# Complete Tenares extracts; use private paths.
+# Optional frozen-source overrides; normal migration reads PostgreSQL directly.
 # user_activity_extract = "/restricted/path/user-activities" # Frozen numbered batches and manifest.json
 # predefined_route_extract = "/restricted/path/predefined-routes.json"
 # pickup_extract = "/restricted/path/pickups.json"

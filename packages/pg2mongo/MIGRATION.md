@@ -49,17 +49,10 @@ uid = "ADMIN_FIREBASE_UID"
 email = "ADMIN_EMAIL"
 branch_id = 1
 service_account = "/private/firebase-adminsdk.json"
-
-[legacy]
-base_url = "https://YOUR_LEGACY_API_HOST"
-# If required, use the actual authorized legacy session:
-# authorization = "Bearer LEGACY_TOKEN"
-# cookie = "sessionid=LEGACY_SESSION"
-
-
 ```
 
 Keep your existing PostgreSQL, MongoDB and local Firebase service-account settings.
+Every migration source is read from PostgreSQL; no legacy server URL or session is needed.
 Set `[transfer] employee_cli = "/usr/local/bin/emsys-cli"`. Tools passes the selected
 existing db.toml to Rust, so no duplicate credentials/configuration are needed.
 The Firebase credential needs the same IAM authority as the former Go workflow.
@@ -121,8 +114,8 @@ balances and journals against the source before releasing staff.
 
 ## Reference: What `pg2mongo transfer all` does
 
-The CLI checks the tenant, captures the required legacy API data and activity
-batches automatically, and runs these imports in order. Source snapshots and
+The CLI checks the tenant, reads PostgreSQL, and captures private source checkpoints
+and activity batches automatically, and runs these imports in order. Source snapshots and
 reconciliation reports are saved privately by the CLI.
 
 | Order | Import | What is imported |
@@ -130,18 +123,18 @@ reconciliation reports are saved privately by the CLI.
 | 1 | Branches | All PostgreSQL branches used by the company. |
 | 2 | Cities | PostgreSQL city reference catalog. |
 | 3 | Users | PostgreSQL user records; existing users are not overwritten. |
-| 4 | Employees | Legacy API employee catalog and durable identity mappings. |
-| 5 | Predefined routes | Legacy pickup coverage routes (not daily routes). |
-| 6 | Invoice descriptions | Legacy invoice-description shortcut catalog. |
-| 7 | Customers | Legacy customer records and identity mappings. |
-| 8 | Containers | Legacy container catalog, preserving source identities. |
+| 4 | Employees | PostgreSQL employees and durable identity mappings. |
+| 5 | Predefined routes | PostgreSQL pickup coverage routes (not daily routes). |
+| 6 | Invoice descriptions | PostgreSQL invoice-description shortcut catalog. |
+| 7 | Customers | PostgreSQL customer records and identity mappings. |
+| 8 | Containers | PostgreSQL containers, preserving source identities. |
 | 9 | Deliveries | PostgreSQL delivery records through the end date, including older references needed by invoices. |
 | 10 | Income statements | PostgreSQL income statements in the modification-date window; invoice-linked dependencies may also be imported. |
 | 11 | Invoices | Completed, non-void invoices in the modification-date window, their authoritative details, printed pieces and selected balanced journal entries. |
 | 12 | Pickups | All open appointments, including those outside the selected month. |
 | 13 | User activity | PostgreSQL activity within the selected calendar month. |
 
-After importing, the CLI runs the API's tenant migration to reconcile fields,
+After importing, the importer runs the Rust CLI tenant migration to reconcile fields,
 indexes and sequences. It stops at the first failed resource; earlier writes
 may have committed. It prints invoice exclusions automatically and blocks
 invalid identities, references, amounts or other preflight errors. It does not
@@ -178,7 +171,7 @@ pg2mongo transfer pickup
 pg2mongo transfer user-activity --start-date 2026-11-01 --end-date 2026-11-30
 ```
 
-After individual imports, run `emsys-cli db migrate --company COMPANY_OBJECT_ID` using the Rust CLI.
+After individual imports, run `emsys-cli --config ./db.toml db migrate --company COMPANY_OBJECT_ID` using the Rust CLI.
 
 Add `--dry-run` to any individual command to validate without target writes.
 If an error occurs, correct it and retry using the same dates and snapshots.
@@ -233,9 +226,9 @@ pg2mongo check-target --admin-uid ADMIN_FIREBASE_UID
 
 The configured administrator UID is the default expected employee migration audit
 actor. `transfer.employee_actor_uid` can assert a distinct authorized audit user.
-Before applying employee imports, configure the Firebase token for that expected UID.
-The API derives the actual audit actor from authentication and rejects a mismatch;
-the importer cannot impersonate a configured UID. Historical pickup creator fallback stays opt-in through
+The Rust CLI resolves the configured audit UID to an active user in the selected
+tenant; an explicit actor flag must match that configuration. No ID token is required.
+Historical pickup creator fallback stays opt-in through
 `transfer.pickup_actor_uid`; the CLI does not attribute unknown legacy actions
 to the administrator automatically.
 

@@ -5,10 +5,12 @@ from collections import Counter
 from difflib import SequenceMatcher
 import hashlib
 import math
+from decimal import Decimal, InvalidOperation
 import re
 
 from pg2mongo.employee_import import read_extract, write_report
 from pg2mongo.local_catalog import LocalCatalog
+from pg2mongo.money import amount
 
 EXCLUSIONS = {22: "RECHARGE surcharge/fee", 27: "RECARGO surcharge/fee"}
 FEE_PATTERN = re.compile(r"\b(?:recharge|recargo|surcharge|fee|cargo adicional)\b", re.IGNORECASE)
@@ -43,9 +45,16 @@ def source_item(row):
         raise ValueError("Description must be nonempty after trimming")
     if price is None:
         price = 0
-    if type(price) not in (int, float) or not math.isfinite(price) or price < 0:
+    if type(price) not in (int, float, str, Decimal):
         raise ValueError("Price must be a finite nonnegative number")
-    return {"id": item_id, "name": name.strip(), "price": price}
+    try:
+        decimal_price = Decimal(str(price))
+        if not decimal_price.is_finite() or decimal_price < 0:
+            raise ValueError("Price must be a finite nonnegative number")
+    except InvalidOperation:
+        raise ValueError("Price must be a finite nonnegative number") from None
+    # Reuse the import boundary's established cent normalization.
+    return {"id": item_id, "name": name.strip(), "price": amount(decimal_price)}
 
 
 def similarity_groups(entries):

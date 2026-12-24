@@ -8,11 +8,11 @@ from pg2mongo.employee_import import read_extract
 from pg2mongo.employee_mapping import resolve_company
 from pg2mongo.predefined_route_import import PredefinedRouteAPI, import_predefined_routes
 from pg2mongo.transfer.common import resolve_settings_from_ctx
-from pg2mongo.source_snapshot import legacy_input
+from pg2mongo.source_snapshot import postgres_input
 
 
 def predefined_route_input(settings, input_path):
-    path = legacy_input(settings, "predefined_route", input_path, settings.transfer.predefined_route_extract)
+    path = postgres_input(settings, "predefined_route", input_path, settings.transfer.predefined_route_extract)
     read_extract(path, label="predefined route")
     return path
 

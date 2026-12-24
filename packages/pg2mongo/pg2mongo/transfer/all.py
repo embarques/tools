@@ -166,8 +166,8 @@ def all_cmd(
 
     Date-based entities (invoice, income-statement) use the same
     start/end date window as individual transfer commands. Prior deliveries through the
-    cutoff are included for dependencies. Master data is complete; legacy API
-    snapshots are captured automatically. Pickups use the complete open backlog
+    cutoff are included for dependencies. Master data is complete; PostgreSQL
+    checkpoints are captured automatically. Pickups use the complete open backlog
     unless explicitly scoped.
     Users are insert-only (existing Mongo users are not updated or deleted).
     User Activity uses the same date window (or an explicitly supplied frozen input).

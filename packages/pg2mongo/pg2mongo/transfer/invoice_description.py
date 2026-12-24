@@ -10,11 +10,11 @@ from pg2mongo.employee_import import read_extract
 from pg2mongo.employee_mapping import resolve_company
 from pg2mongo.invoice_description_import import InvoiceDescriptionAPI, import_invoice_descriptions
 from pg2mongo.transfer.common import resolve_settings_from_ctx
-from pg2mongo.source_snapshot import legacy_input
+from pg2mongo.source_snapshot import postgres_input
 
 
 def invoice_description_input(settings, input_path):
-    path = legacy_input(settings, "invoice_description", input_path, settings.transfer.invoice_description_extract)
+    path = postgres_input(settings, "invoice_description", input_path, settings.transfer.invoice_description_extract)
     read_extract(path)
     return path
 
