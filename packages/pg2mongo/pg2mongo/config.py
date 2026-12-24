@@ -9,35 +9,39 @@ from pydantic import BaseModel
 
 from pg2mongo.mongo_uri import build_mongo_uri
 
-# pg2mongo project root (contains db.toml when installed editable)
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_NAME = "db.toml"
 
 
 def _find_db_toml() -> Path | None:
-    for candidate in (Path.cwd() / DEFAULT_CONFIG_NAME, _PROJECT_ROOT / DEFAULT_CONFIG_NAME):
+    for candidate in (Path.cwd() / DEFAULT_CONFIG_NAME, Path.home() / DEFAULT_CONFIG_NAME):
         if candidate.is_file():
             return candidate
     return None
 
 
 def resolve_config_path(config_path: Optional[str]) -> Path:
-    """Return the TOML config file path (explicit ``-c`` or auto-discovered ``db.toml``)."""
-    if config_path:
-        path = Path(config_path)
-        if not path.is_file():
-            raise click.ClickException(f"Config file not found: {path}")
-        return path
-
+    """Resolve cwd, home, then an explicit fallback without silently changing targets."""
     found = _find_db_toml()
+    explicit = Path(config_path).expanduser() if config_path else None
+
     if found is not None:
+        if explicit is not None and explicit.resolve() != found.resolve():
+            raise click.ClickException(
+                f"Config conflict: {found} takes precedence over {explicit}. "
+                "Remove the higher-priority db.toml or run from the intended directory "
+                "before passing a different --config."
+            )
         return found
+
+    if explicit is not None:
+        if not explicit.is_file():
+            raise click.ClickException(f"Config file not found: {explicit}")
+        return explicit
 
     raise click.ClickException(
         "No configuration found.\n"
-        f"  • Copy db.example.toml to {DEFAULT_CONFIG_NAME} and edit it, or\n"
-        f"  • Pass an explicit path: pg2mongo -c /path/to/{DEFAULT_CONFIG_NAME}\n"
-        f"  Searched: {Path.cwd()}, {_PROJECT_ROOT}"
+        f"  Searched: {Path.cwd() / DEFAULT_CONFIG_NAME}, {Path.home() / DEFAULT_CONFIG_NAME}\n"
+        f"  Pass an explicit fallback: pg2mongo -c /path/to/{DEFAULT_CONFIG_NAME}"
     )
 
 
@@ -75,8 +79,8 @@ def load_settings(config_path: Optional[str]) -> Settings:
     """
     Load settings from ``db.toml``.
 
-    Uses ``config_path`` when provided (``-c`` flag), otherwise auto-discovers
-    ``db.toml`` in the current directory or the pg2mongo project root.
+    Searches the current directory, then the user home directory, then the
+    explicit ``-c`` fallback. Conflicting explicit paths are rejected.
     """
     path = resolve_config_path(config_path)
 
