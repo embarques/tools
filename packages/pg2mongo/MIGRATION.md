@@ -84,6 +84,8 @@ pg2mongo transfer user
 pg2mongo prepare-admin
 ```
 
+Administrator preparation shows progress while the API CLI is running.
+
 Restart the API, log in as the administrator and set `api.access_token` in db.toml.
 
 ```bash

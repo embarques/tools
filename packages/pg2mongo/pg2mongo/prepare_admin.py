@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 import subprocess
+from threading import Event, Thread
+from time import monotonic
 
 from bson import ObjectId
 import click
@@ -17,6 +19,28 @@ from pg2mongo.employee_import import operations_cli
 from pg2mongo.employee_mapping import resolve_company
 from pg2mongo.readiness import administrator_errors
 from pg2mongo.transfer.common import resolve_settings_from_ctx
+
+
+PREPARE_PROGRESS_INTERVAL = 5
+
+
+def run_prepare_command(args, *, env, project):
+    """Keep the operator informed while capturing the CLI's strict JSON response."""
+    finished = Event()
+    started = monotonic()
+
+    def report_progress():
+        while not finished.wait(PREPARE_PROGRESS_INTERVAL):
+            elapsed = int(monotonic() - started)
+            click.echo(f"  Administrator preparation still running ({elapsed}s elapsed)...", err=True)
+
+    reporter = Thread(target=report_progress, daemon=True)
+    reporter.start()
+    try:
+        return subprocess.run(args, env=env, cwd=project, capture_output=True, text=True, timeout=420)
+    finally:
+        finished.set()
+        reporter.join()
 
 
 def api_project_dir(settings):
@@ -43,6 +67,7 @@ def validate_admin(admin):
 def prepare_administrator(client, settings, admin):
     """Use the registry-bound database and a real existing branch; never create another tenant."""
     validate_admin(admin)
+    click.echo("Validating target company, branch and existing administrator...", err=True)
     company_id = resolve_company(client, settings)
     registry = client[settings.mongo.registry_db]["companies"]
     company = registry.find_one({"_id": ObjectId(company_id)})
@@ -76,7 +101,8 @@ def prepare_administrator(client, settings, admin):
            if not key.startswith("MONGO") and key != "DATABASE_NAME"}
     env.update(APP_ENV="production", MONGO_URI=uri, MONGODB_URI=uri,
                MONGO_CLIENT_DATABASE=settings.mongo.registry_db)
-    result = subprocess.run(args, env=env, cwd=project, capture_output=True, text=True, timeout=420)
+    click.echo("Preparing tenant database, administrator and Firebase profile...", err=True)
+    result = run_prepare_command(args, env=env, project=project)
     if result.returncode:
         if "unknown flag: --expected-company-id" in result.stderr:
             raise ValueError("Rebuild emsys-cli from API dev (make install-cli) before administrator preparation")
@@ -84,7 +110,9 @@ def prepare_administrator(client, settings, admin):
         if settings.mongo.password:
             error = error.replace(settings.mongo.password, "[redacted]")
         raise ValueError(f"EMSYS administrator preparation failed: {error or result.returncode}")
+    click.echo("Validating EMSYS preparation response...", err=True)
     validate_prepare_result(result.stdout, company_id, settings.mongo.db, admin)
+    click.echo("Verifying administrator permissions, branch and employee link...", err=True)
     errors = administrator_errors(db, uid)
     if errors:
         raise ValueError("; ".join(errors))
@@ -133,7 +161,9 @@ def prepare_admin_cmd(ctx, service_account, **flags):
     admin = AdminConfig(**{**settings.admin.model_dump(), **admin_overrides(**flags),
                            **({"service_account": service_account} if service_account is not None else {})})
     try:
+        click.echo("Checking administrator configuration...", err=True)
         validate_admin(admin)
+        click.echo(f"Connecting to MongoDB for {settings.mongo.db}...", err=True)
         with connect_mongo(settings) as client:
             company_id = prepare_administrator(client, settings, admin)
         click.echo(f"Administrator ready for {settings.mongo.db} ({company_id}); verify Portal login.")
