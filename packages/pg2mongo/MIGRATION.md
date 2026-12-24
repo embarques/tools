@@ -275,7 +275,25 @@ their mappings reviewed before import.
 
 ## Native Rust port limitations
 
-The native port rejects legacy ObjectID loan history and old route/crew references
-before migration writes. These historical conversions are not yet Go-parity.
+Native Rust now converts existing target loan/loan-transaction ObjectIDs to numeric
+IDs and updates transaction/journal references, counters and audit records atomically.
+Amounts, timestamps and financial lifecycle fields are preserved. This converts
+existing target history; it does not add PostgreSQL loan imports to `transfer all`.
+
+From this importer directory, preview the conversion using the same db.toml:
+
+```bash
+emsys-cli --config ./db.toml db migrate-loan-ids --company COMPANY_OBJECT_ID
+```
+
+After reviewing its ID mapping, add `--apply` to commit it. Normal `db migrate`
+also performs the conversion, including the final migration used by tools.
+Keep staff and legacy writes stopped during preview/apply. Apply rebuilds its
+mapping from a fresh transaction snapshot. Invalid identities/dangling references
+and exhausted uint32 sequences block the conversion before writes. The rewrite
+is bounded to 20,000 source/reference records, 32 MiB and 45 seconds per atomic
+attempt. Already numeric histories use a counter-only path.
+
+Old route/crew references remain blocked before general migration writes.
 Do not treat a successful connection check as migration/cutover certification.
 The implementation was compile-checked only; no tests or live migrations were run.
