@@ -7,11 +7,11 @@ from pg2mongo.cli.context import resolve_verbose, verbose_option
 from pg2mongo.container_import import import_containers, read_container_extract
 from pg2mongo.employee_mapping import resolve_company
 from pg2mongo.transfer.common import resolve_settings_from_ctx
-from pg2mongo.source_snapshot import legacy_input
+from pg2mongo.source_snapshot import postgres_input
 
 
 def container_input(settings, input_path):
-    path = legacy_input(settings, "container", input_path, settings.transfer.container_extract)
+    path = postgres_input(settings, "container", input_path, settings.transfer.container_extract)
     read_container_extract(path)
     return path
 

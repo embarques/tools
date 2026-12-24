@@ -8,11 +8,11 @@ from pg2mongo.dates import parse_user_date
 from pg2mongo.employee_mapping import resolve_company
 from pg2mongo.pickup_import import import_pickups, read_pickup_extract
 from pg2mongo.transfer.common import resolve_settings_from_ctx
-from pg2mongo.source_snapshot import legacy_input
+from pg2mongo.source_snapshot import postgres_input
 
 
 def pickup_input(settings, input_path, *, include_completed=False):
-    path = legacy_input(settings, "pickup", input_path, settings.transfer.pickup_extract, include_completed=include_completed)
+    path = postgres_input(settings, "pickup", input_path, settings.transfer.pickup_extract, include_completed=include_completed)
     read_pickup_extract(path)
     return path
 

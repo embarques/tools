@@ -1,7 +1,7 @@
 
 # pg2mongo
 
-For a new company, follow [MIGRATION.md](MIGRATION.md), the single end-to-end operator guide. Normal imports automatically capture private source snapshots from the configured legacy API and PostgreSQL; manual extracts are optional overrides.
+For a new company, follow [MIGRATION.md](MIGRATION.md), the single end-to-end operator guide. Normal imports automatically capture private source snapshots directly from the configured PostgreSQL database; manual extracts are optional overrides.
 The existing transfer scope is not a complete accounting migration. Run
 `audit-source`, `check-target --setup-only`, and the final administrator check.
 
@@ -234,7 +234,7 @@ Run every entity in dependency order:
 
 **branch → city → user → employee → predefined-route → invoice-description → customer → container → delivery → income-statement → invoice → pickup → user-activity**
 
-Configure the legacy API and target company in db.toml. The full import requires a prepared audit user, the Rust CLI with a configured authorized Firebase token and tenant ID token. Source files are captured automatically; optional frozen file overrides are supported.
+Keep the PostgreSQL, MongoDB, local Firebase credentials and target company in your existing db.toml. The full import requires a prepared audit user and the native Rust CLI; no legacy URL, API URL/token or login is needed. Source files are captured automatically; optional frozen file overrides are supported.
 
 #### Examples
 
@@ -391,7 +391,7 @@ has been imported.
 ### Employees, users, branches (full sync)
 
 Follow [Employee migration](docs/migrations/employees.md) to prepare the frozen extract,
-active catalogs, audit user, and Rust CLI with a configured authorized Firebase token before running employee imports.
+active catalogs, configured tenant audit user, and native Rust CLI before running employee imports.
 
 ```bash
 pg2mongo -c db.toml transfer employee

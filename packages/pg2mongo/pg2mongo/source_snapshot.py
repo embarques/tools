@@ -1,4 +1,4 @@
-"""Capture immutable legacy source snapshots automatically; never write to legacy."""
+"""Retain private, immutable PostgreSQL checkpoints for repeatable migration retries."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -7,22 +7,9 @@ import json
 import os
 from pathlib import Path
 import tempfile
-from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit
-from urllib.request import Request, build_opener
-
 import click
 
-from pg2mongo.tenant_api import _NoRedirect
-
-ENDPOINTS = {
-    "employee": "/api/employees/list/",
-    "customer": "/api/customers/list/",
-    "container": "/api/containers/list/paginated/",
-    "predefined_route": "/api/pickup/list_routes/",
-    "invoice_description": "/api/invoices/list_descriptions_paginated/",
-    "pickup": "/api/pickup/sql/list_paginated/",
-}
+from pg2mongo.postgres_source import fetch_postgres_rows
 
 
 def snapshot_directory(settings, scope):
@@ -39,77 +26,18 @@ def snapshot_directory(settings, scope):
     return directory
 
 
-def legacy_url(settings):
-    url = settings.legacy.base_url.rstrip("/")
-    parts = urlsplit(url)
-    local = parts.scheme == "http" and parts.hostname in {"localhost", "127.0.0.1", "::1"}
-    if not parts.hostname or not (parts.scheme == "https" or local) or parts.username or parts.password or parts.query or parts.fragment:
-        raise ValueError("Set legacy.base_url in db.toml to the frozen legacy server's HTTPS URL (no /api suffix)")
-    if parts.path.endswith("/api"):
-        raise ValueError("legacy.base_url must be the server root, without /api")
-    return url
-
-
-def get_page(settings, url, endpoint, params):
-    headers = {"Accept": "application/json"}
-    for name, value in (("Authorization", settings.legacy.authorization.get_secret_value()),
-                        ("Cookie", settings.legacy.cookie.get_secret_value())):
-        if value:
-            headers[name] = value
-    try:
-        request = Request(f"{url}{endpoint}?{urlencode(params)}", headers=headers)
-        with build_opener(_NoRedirect()).open(request, timeout=60) as response:
-            # Cap an individual response to avoid unbounded memory use.
-            raw = response.read(32 * 1024 * 1024 + 1)
-            if len(raw) > 32 * 1024 * 1024:
-                raise ValueError(f"Legacy response too large: {endpoint}; reduce legacy.page_size")
-            return json.loads(raw)
-    except HTTPError as exc:
-        raise ValueError(f"Legacy GET {endpoint} failed (HTTP {exc.code}); check the configured legacy credentials") from None
-    except (URLError, TimeoutError, json.JSONDecodeError, ValueError):
-        raise ValueError(f"Legacy GET {endpoint} failed or did not return valid JSON; check the source connection") from None
-
-
-def fetch_rows(settings, url, endpoint, filters=None):
-    rows, seen, total, page = [], set(), None, 1
-    while total is None or len(rows) < total:
-        offset = len(rows)
-        page_size = settings.legacy.page_size
-        payload = get_page(settings, url, endpoint, {
-            **(filters or {}), "page": page, "start": offset, "limit": page_size,
-        })
-        if (not isinstance(payload, dict) or payload.get("success") is not True
-                or type(payload.get("totalCount")) is not int or payload["totalCount"] < 0
-                or not isinstance(payload.get("data"), list)):
-            raise ValueError(f"Invalid legacy response at {endpoint}, offset {offset}")
-        if total is None:
-            total = payload["totalCount"]
-        data = payload["data"]
-        if payload["totalCount"] != total or len(rows) + len(data) > total or (not data and offset < total):
-            raise ValueError(f"Legacy population changed or is incomplete at {endpoint}, offset {offset}")
-        for row in data:
-            key = row.get("id") if isinstance(row, dict) else None
-            if type(key) is not int or key <= 0 or key in seen:
-                raise ValueError(f"Invalid or duplicate legacy ID at {endpoint}, offset {offset}")
-            seen.add(key)
-            rows.append(row)
-        click.echo(f"  Source rows: {len(rows):,}/{total:,}")
-        page += 1
-    return rows
-
-
 def rows_checksum(rows):
     return sha256(json.dumps(rows, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
 
 
-def legacy_input(settings, entity, explicit, configured, *, include_completed=False):
-    """Honor explicit frozen source overrides; otherwise capture and retain source."""
+def postgres_input(settings, entity, explicit, configured, *, include_completed=False):
+    """Read PostgreSQL automatically; retain optional explicit-file compatibility."""
     if explicit or configured:
         path = Path(explicit or configured).expanduser().resolve()
         click.echo(f"Using frozen {entity.replace('_', ' ')} source: {path}")
         return path
-    url = legacy_url(settings)
-    scope = {"legacy": url, "resource": entity, "includeCompleted": include_completed}
+    scope = {"source": "postgresql", "mappingVersion": 1, "resource": entity,
+             "includeCompleted": include_completed}
     directory = snapshot_directory(settings, scope)
     path = directory / f"{entity}.json"
     if path.exists():
@@ -123,22 +51,8 @@ def legacy_input(settings, entity, explicit, configured, *, include_completed=Fa
             raise ValueError(f"Frozen source snapshot differs from its manifest: {path}")
         click.echo(f"Reusing frozen {entity.replace('_', ' ')} source: {path}")
         return path
-    endpoint = ENDPOINTS[entity]
-    click.echo(f"Reading {entity.replace('_', ' ')} from legacy API: {endpoint}")
-    if entity == "pickup":
-        from pg2mongo.builders.pickup_build import completed_value
-        rows = fetch_rows(settings, url, endpoint, {"completed": "n"})
-        if any(completed_value(row.get("completed")) for row in rows):
-            raise ValueError("Legacy open-pickup filter returned completed rows")
-        if include_completed:
-            completed = fetch_rows(settings, url, endpoint, {"completed": "y"})
-            if any(not completed_value(row.get("completed")) for row in completed):
-                raise ValueError("Legacy completed-pickup filter returned open rows")
-            rows += completed
-            if len({row["id"] for row in rows}) != len(rows):
-                raise ValueError("Legacy open and completed pickup snapshots overlap")
-    else:
-        rows = fetch_rows(settings, url, endpoint)
+    click.echo(f"Reading {entity.replace('_', ' ')} from PostgreSQL")
+    rows = fetch_postgres_rows(settings, entity, include_completed=include_completed)
     # Atomic, non-overwriting publication; a failed capture never becomes reusable.
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as stream:
         temp = Path(stream.name)

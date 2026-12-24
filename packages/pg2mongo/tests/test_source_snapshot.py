@@ -14,56 +14,47 @@ from pg2mongo.transfer.delivery import delivery_cmd
 def settings_for(tmp_path):
     return Settings(postgres={"server": "source", "db": "legacy", "username": "reader", "password": "private"},
                     mongo={"uri": "mongodb://localhost", "db": "tenant", "company_id": "abc"},
-                    legacy={"base_url": "https://legacy.example.test", "page_size": 2},
                     transfer={"snapshot_dir": str(tmp_path)})
 
 
-def test_pages_are_captured_and_reused_without_fetching_again(tmp_path, monkeypatch):
+def test_postgres_is_captured_and_reused_without_fetching_again(tmp_path, monkeypatch):
     settings = settings_for(tmp_path)
-    calls = []
-    def get_page(settings, url, endpoint, params):
-        calls.append(params["start"])
-        return {"success": True, "totalCount": 3,
-                "data": [{"id": i} for i in range(1 + params["start"], min(4, 3 + params["start"]))]}
-    monkeypatch.setattr(source_snapshot, "get_page", get_page)
-    path = source_snapshot.legacy_input(settings, "customer", None, "")
-    assert calls == [0, 2]
+    fetch = MagicMock(return_value=[{"id": 1}, {"id": 2}, {"id": 3}])
+    monkeypatch.setattr(source_snapshot, "fetch_postgres_rows", fetch)
+    path = source_snapshot.postgres_input(settings, "customer", None, "")
     assert json.loads(path.read_text())["data"] == [{"id": 1}, {"id": 2}, {"id": 3}]
     assert path.stat().st_mode & 0o077 == 0
-    assert source_snapshot.legacy_input(settings, "customer", None, "") == path
-    assert calls == [0, 2]
+    assert source_snapshot.postgres_input(settings, "customer", None, "") == path
+    fetch.assert_called_once_with(settings, "customer", include_completed=False)
 
 
-@pytest.mark.parametrize("last", [
-    {"success": True, "totalCount": 4, "data": [{"id": 3}]},
-    {"success": True, "totalCount": 3, "data": [{"id": 1}]},
-    {"success": True, "totalCount": 3, "data": []},
-])
-def test_incomplete_or_duplicate_page_never_publishes_snapshot(tmp_path, monkeypatch, last):
+def test_failed_postgres_read_never_publishes_snapshot(tmp_path, monkeypatch):
     settings = settings_for(tmp_path)
-    pages = iter([{"success": True, "totalCount": 3, "data": [{"id": 1}, {"id": 2}]}, last])
-    monkeypatch.setattr(source_snapshot, "get_page", lambda *args: next(pages))
-    with pytest.raises(ValueError):
-        source_snapshot.legacy_input(settings, "employee", None, "")
+    monkeypatch.setattr(source_snapshot, "fetch_postgres_rows", MagicMock(side_effect=ValueError("source failed")))
+    with pytest.raises(ValueError, match="source failed"):
+        source_snapshot.postgres_input(settings, "employee", None, "")
     assert not list(tmp_path.glob("**/*.json"))
 
 
-def test_explicit_input_does_not_require_legacy_api(tmp_path):
+def test_explicit_input_does_not_connect_to_postgres(tmp_path, monkeypatch):
     settings = settings_for(tmp_path)
-    settings.legacy.base_url = ""
+    fetch = MagicMock(side_effect=AssertionError("must not connect"))
+    monkeypatch.setattr(source_snapshot, "fetch_postgres_rows", fetch)
     path = tmp_path / "explicit.json"
     path.write_text("{}")
-    assert source_snapshot.legacy_input(settings, "customer", str(path), "") == path
+    assert source_snapshot.postgres_input(settings, "customer", str(path), "") == path
+    fetch.assert_not_called()
 
 
-def test_open_and_completed_pickup_capture(tmp_path, monkeypatch):
+def test_open_and_completed_pickup_capture_have_distinct_checkpoints(tmp_path, monkeypatch):
     settings = settings_for(tmp_path)
-    def get_page(settings, url, endpoint, params):
-        completed = params["completed"] == "y"
-        return {"success": True, "totalCount": 1, "data": [{"id": 2 if completed else 1, "completed": completed}]}
-    monkeypatch.setattr(source_snapshot, "get_page", get_page)
-    open_path = source_snapshot.legacy_input(settings, "pickup", None, "")
-    all_path = source_snapshot.legacy_input(settings, "pickup", None, "", include_completed=True)
+    def fetch(settings, entity, *, include_completed):
+        rows = [{"id": 1, "completed": False}]
+        return rows + [{"id": 2, "completed": True}] if include_completed else rows
+    monkeypatch.setattr(source_snapshot, "fetch_postgres_rows", fetch)
+    open_path = source_snapshot.postgres_input(settings, "pickup", None, "")
+    all_path = source_snapshot.postgres_input(settings, "pickup", None, "", include_completed=True)
+    assert open_path != all_path
     assert json.loads(open_path.read_text())["totalCount"] == 1
     assert json.loads(all_path.read_text())["totalCount"] == 2
 
@@ -103,14 +94,13 @@ def test_all_includes_earlier_delivery_dependencies_only_through_cutoff():
 
 def test_modified_automatic_snapshot_blocks_reuse(tmp_path, monkeypatch):
     settings = settings_for(tmp_path)
-    monkeypatch.setattr(source_snapshot, "get_page", lambda *a: {
-        "success": True, "totalCount": 1, "data": [{"id": 1}]})
-    path = source_snapshot.legacy_input(settings, "container", None, "")
+    monkeypatch.setattr(source_snapshot, "fetch_postgres_rows", lambda *a, **k: [{"id": 1}])
+    path = source_snapshot.postgres_input(settings, "container", None, "")
     captured = json.loads(path.read_text())
     captured["data"][0]["id"] = 2
     path.write_text(json.dumps(captured))
     with pytest.raises(ValueError, match="differs"):
-        source_snapshot.legacy_input(settings, "container", None, "")
+        source_snapshot.postgres_input(settings, "container", None, "")
 
 
 def test_target_api_accepts_private_token_in_config(tmp_path, monkeypatch):

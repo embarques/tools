@@ -1,5 +1,10 @@
 > Technical reference. The normal CLI now manages source snapshots automatically (legacy API or PostgreSQL for activity). Manual exports below are optional overrides for a previously frozen source or recovery. Follow [MIGRATION.md](../../MIGRATION.md) for the standard migration.
 
+Normal imports now read PostgreSQL directly using your existing `db.toml`.
+No legacy URL or manual JSON export is required. The importer automatically keeps
+private source checkpoints for retries. File-based procedures below are optional
+recovery/reference workflows; use [MIGRATION.md](../../MIGRATION.md) for normal commands.
+
 # Tenares predefined route migration
 
 Predefined routes are reusable appointment city/ZIP coverage filters, not crews,

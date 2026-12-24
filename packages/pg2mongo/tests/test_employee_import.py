@@ -32,10 +32,14 @@ def tenant(mappings=(), employees=()):
         cols.EMPLOYEES: [{"_id": i} for i in employees],
         cols.BRANCHES: [{"_id": 1, "code": "NY", "name": "New York"},
                         {"_id": 2, "code": "RD", "name": "RD"}],
-        cols.EMPLOYEE_TITLES: [{"name": "supervisor"}],
-        cols.EMPLOYEE_DEPARTMENTS: [{"name": "driver"}],
+        cols.EMPLOYEE_TITLES: [{"name": "supervisor", "active": True}],
+        cols.EMPLOYEE_DEPARTMENTS: [{"name": "driver", "active": True}],
     }
     db = MagicMock()
+
+    class Rows(list):
+        def limit(self, limit):
+            return self[:limit]
 
     def collection(name):
         coll = MagicMock()
@@ -47,7 +51,7 @@ def tenant(mappings=(), employees=()):
             if "_id" in query:
                 return [r for r in records if r["_id"] in query["_id"]["$in"]]
             return records
-        coll.find.side_effect = find
+        coll.find.side_effect = lambda *args: Rows(find(*args))
         return coll
 
     db.__getitem__.side_effect = collection
@@ -68,7 +72,7 @@ def test_preview_reports_catalog_branch_phone_and_duplicate_ids():
         source(id=6), source(id=8, name=" ", branch_id=99),
     ])
     assert report["duplicateNames"] == {"PUPY": 2}
-    assert report["catalogs"]["title"]["missing"] is False
+    assert report["catalogActions"]["title"]["missing"] == {"status": "wouldCreate", "targetName": "missing"}
     assert report["branches"]["99"]["resolved"] is False
     assert report["counts"]["reconcile"] == 4
     assert "duplicate source ID" in report["rows"][0]["errors"]
@@ -178,3 +182,28 @@ def test_registry_company_must_match_configured_db():
     settings = SimpleNamespace(mongo=SimpleNamespace(company_id=COMPANY, db="tenares", registry_db="clientdb"))
     with pytest.raises(ValueError, match="does not resolve"):
         resolve_company(client, settings)
+
+
+def test_preview_reuses_catalog_casing_and_preserves_missing_source_meaning():
+    db, records = tenant()
+    records[cols.EMPLOYEE_TITLES] = [{"name": "Employee", "active": True}]
+    records[cols.EMPLOYEE_DEPARTMENTS] = [{"name": "Office", "active": True}]
+    report = preview_report(db, COMPANY, [source(title="employee", department="office"),
+                                         source(id=7, title="manager", department="driver")])
+    assert report["counts"]["wouldCreate"] == 2
+    assert report["catalogActions"]["title"]["employee"]["targetName"] == "Employee"
+    assert report["catalogActions"]["department"]["office"]["targetName"] == "Office"
+    assert report["catalogActions"]["title"]["manager"] == {"status": "wouldCreate", "targetName": "manager"}
+    assert report["catalogActions"]["department"]["driver"] == {"status": "wouldCreate", "targetName": "driver"}
+
+
+def test_inactive_and_ambiguous_catalogs_still_block_import():
+    db, records = tenant()
+    records[cols.EMPLOYEE_TITLES] = [{"name": "Supervisor", "active": False}]
+    report = preview_report(db, COMPANY, [source()])
+    assert report["counts"]["reconcile"] == 1
+    assert "inactive" in report["rows"][0]["errors"][0]
+    records[cols.EMPLOYEE_TITLES] = [{"name": "Supervisor", "active": True}, {"name": "supervisor", "active": True}]
+    report = preview_report(db, COMPANY, [source()])
+    assert report["errors"]
+    assert report["counts"]["reconcile"] == 1
