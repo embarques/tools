@@ -601,3 +601,9 @@ Migration authentication uses the existing private `[api] access_token` in db.to
 or `EMSYS_API_TOKEN` from the environment/.env. Tools and Rust share that token;
 no separate `emsys-cli auth login`, saved session or Firebase client keys are
 required. See [MIGRATION.md](MIGRATION.md) for precedence and the complete sequence.
+
+During `pg2mongo transfer all`, customers are limited to senders and receivers
+referenced by the selected invoices and pickups. Use the standalone
+`pg2mongo transfer customer` action to import the full customer catalog. Scoped
+customer snapshots are kept separate from full-catalog snapshots. Existing target
+customers are never deleted automatically by either action.

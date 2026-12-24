@@ -10,8 +10,12 @@ from pg2mongo.transfer.common import resolve_settings_from_ctx
 from pg2mongo.source_snapshot import postgres_input
 
 
-def customer_input(settings, input_path):
-    path = postgres_input(settings, "customer", input_path, settings.transfer.customer_extract)
+def customer_input(settings, input_path, *, required_ids=None, selection=None):
+    if required_ids is None:
+        path = postgres_input(settings, "customer", input_path, settings.transfer.customer_extract)
+    else:
+        path = postgres_input(settings, "customer", input_path, settings.transfer.customer_extract,
+                              customer_ids=required_ids, customer_scope=selection)
     read_customer_extract(path)
     return path
 

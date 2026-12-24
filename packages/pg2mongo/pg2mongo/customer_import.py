@@ -21,15 +21,18 @@ from pg2mongo.phones import normalize_phone_number
 PLACEHOLDERS = {"", "unknown", "n/a", "na", "none", "null", "sin nombre", "no name", "?", "-"}
 
 
-def read_customer_extract(path):
+def read_customer_extract(path, *, with_scope=False):
     payload = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(payload, dict) or payload.get("success") is not True:
         raise ValueError("Expected successful Tenares customers/list JSON response")
     rows = payload.get("data")
-    if not isinstance(rows, list) or not rows or any(not isinstance(row, dict) for row in rows):
-        raise ValueError("Customer extract must contain a nonempty data array")
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ValueError("Customer extract must contain a data array")
     if type(payload.get("totalCount")) is not int or payload["totalCount"] != len(rows):
         raise ValueError("Customer extract is incomplete: totalCount must equal data length")
+    if with_scope:
+        metadata = payload.get("snapshot")
+        return rows, metadata.get("scope") if isinstance(metadata, dict) else None
     return rows
 
 
@@ -113,20 +116,22 @@ def plan_customers(db, company_id, source, report):
             errors.append({"legacyCustomerId": key, "reason": str(exc)})
 
     users = audit_users(db, rows.values(), report)
-    targets, direct = {}, defaultdict(set)
-    for target in progress_items(db[cols.CUSTOMERS].find({}, {"_id": 1, "legacyCustomerId": 1,
-                                              "customerType": 1, "addresses": 1}), label="Customers target scan"):
-        target_id = target["_id"]
-        targets[target_id] = target
-        if target.get("legacyCustomerId"):
-            direct[target["legacyCustomerId"]].add(target_id)
-
-    mappings = {}
-    for alias in progress_items(db[MAPPINGS].find({}), label="Customers mapping scan"):
-        if alias.get("sourceSystem") != SOURCE_SYSTEM or alias.get("companyId") != company_id:
-            errors.append({"reason": "Customer mapping belongs to another source or tenant", "legacyCustomerId": alias["_id"]})
-            continue
-        mappings[alias["_id"]] = alias
+    targets, direct, mappings = {}, defaultdict(set), {}
+    ordered = sorted(rows)
+    for offset in progress_items(range(0, len(ordered), 500), label="Customer identity lookup", total=len(ordered),
+                                 weight=lambda offset: min(500, len(ordered) - offset)):
+        chunk = ordered[offset:offset + 500]
+        for target in db[cols.CUSTOMERS].find({"legacyCustomerId": {"$in": chunk}},
+                {"_id": 1, "legacyCustomerId": 1, "customerType": 1, "addresses": 1}):
+            target_id = target["_id"]
+            targets[target_id] = target
+            if target.get("legacyCustomerId"):
+                direct[target["legacyCustomerId"]].add(target_id)
+        for alias in db[MAPPINGS].find({"_id": {"$in": chunk}}):
+            if alias.get("sourceSystem") != SOURCE_SYSTEM or alias.get("companyId") != company_id:
+                errors.append({"reason": "Customer mapping belongs to another source or tenant", "legacyCustomerId": alias["_id"]})
+                continue
+            mappings[alias["_id"]] = alias
 
     # Similar contacts are review information only. Source IDs are identities;
     # never combine their balances, contacts, addresses or downstream references.
@@ -208,13 +213,14 @@ def apply_group(db, company_id, entry, doc, existing, session):
 
 
 def import_customers(db, company_id, path, report_path, *, dry_run):
-    source = read_customer_extract(path)
+    source, source_scope = read_customer_extract(path, with_scope=True)
     report = {"companyId": company_id, "sourceCount": len(source), "dryRun": dry_run,
+              "sourceScope": source_scope,
               "identityPolicy": "one-customer-per-source-id",
               "missingNamePolicy": "preserve-empty-string",
               "duplicateGroups": [], "mergeConflicts": [], "unresolvedUsers": [],
               "unmappedCustomerTypes": [], "placeholderNames": [], "errors": [], "committed": 0}
-    plan = plan_customers(db, company_id, source, report)
+    plan = plan_customers(db, company_id, source, report) if source else []
     report["groups"] = [entry for entry, _, _ in plan]
     report["counts"] = {"wouldInsert": sum(existing is None for _, _, existing in plan),
                         "wouldUpdate": sum(existing is not None for _, _, existing in plan),
@@ -230,6 +236,8 @@ def import_customers(db, company_id, path, report_path, *, dry_run):
         return report
     if report["blocked"]:
         raise ValueError("Customer import blocked by review findings; address the report before applying")
+    if not plan:
+        return report
     # Ensure mapping collection exists before transactions (including first import).
     from pymongo.errors import CollectionInvalid
     try:

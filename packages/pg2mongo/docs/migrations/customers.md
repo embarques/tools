@@ -5,6 +5,13 @@ or manual JSON export is required. Freeze the source and stop destination writes
 while importing. The importer keeps private, checksummed source checkpoints.
 Import users before customers so audit identities can resolve.
 
+`pg2mongo transfer all` limits customers to the senders/receivers referenced by
+its eligible invoices and pickups. It pins the invoice date window once, respects
+the invoice limit and pickup scope, and freezes that dependency set in a separate
+customer snapshot. The standalone commands below intentionally import **all**
+customers; use them only for a full customer-catalog import. Neither action deletes
+customers already in the target.
+
 ```bash
 pg2mongo transfer customer --dry-run
 pg2mongo transfer customer
@@ -40,4 +47,5 @@ without a timezone are interpreted as UTC.
 Use `--report /private/customer-review.json` for an explicit private report path.
 Optional existing frozen sources remain supported through `--input` or
 `transfer.customer_extract`; no export step is needed for the normal workflow.
-Date windows apply to date-based resources, not this complete customer import.
+The standalone customer action has no date filter; the full run selects customer
+IDs through its invoice date window and pickup scope.

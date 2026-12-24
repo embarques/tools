@@ -99,7 +99,7 @@ ORDER BY v.time_modified ASC, v.id ASC
 @click.option("--limit", type=click.IntRange(min=0), default=0, help="Limit invoice count; partial coverage only.")
 @verbose_option
 @click.pass_context
-def invoice_cmd(ctx, start_date, end_date, dry_run, limit, verbose, report_path=None, approve_scope=False):
+def invoice_cmd(ctx, start_date, end_date, dry_run, limit, verbose, report_path=None, approve_scope=False, resolved_window=None):
     """Historical invoice, authoritative lines, printed pieces and selected journal import."""
     warn_invoice_scope()
     verbose = resolve_verbose(ctx, verbose)
@@ -108,7 +108,7 @@ def invoice_cmd(ctx, start_date, end_date, dry_run, limit, verbose, report_path=
         with connect_mongo(settings, verbose=verbose) as client:
             company_id = resolve_company(client, settings)
             db = client[settings.mongo.db]
-            start, end = get_date_window(db["invoices"], start_date, end_date, verbose)
+            start, end = resolved_window if resolved_window is not None else get_date_window(db["invoices"], start_date, end_date, verbose)
             path = Path(report_path).expanduser().resolve() if report_path else default_invoice_report(company_id, dry_run)
             click.echo(f"Invoice migration manifest: {path}")
             with connect_postgres(settings, verbose=verbose) as pg:

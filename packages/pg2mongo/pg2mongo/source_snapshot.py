@@ -30,14 +30,24 @@ def rows_checksum(rows):
     return sha256(json.dumps(rows, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
 
 
-def postgres_input(settings, entity, explicit, configured, *, include_completed=False):
+def postgres_input(settings, entity, explicit, configured, *, include_completed=False,
+                   customer_ids=None, customer_scope=None):
     """Read PostgreSQL automatically; retain optional explicit-file compatibility."""
-    if explicit or configured:
+    if customer_ids is not None and entity != "customer":
+        raise ValueError("Customer dependency filter requires a customer source")
+    if (explicit or configured) and customer_ids is None:
         path = Path(explicit or configured).expanduser().resolve()
         click.echo(f"Using frozen {entity.replace('_', ' ')} source: {path}")
         return path
     scope = {"source": "postgresql", "mappingVersion": 1, "resource": entity,
              "includeCompleted": include_completed}
+    override = None
+    if customer_ids is not None:
+        scope["customerSelection"] = customer_scope
+        scope["customerIdsSHA256"] = rows_checksum(sorted(set(customer_ids)))
+        if explicit or configured:
+            override = Path(explicit or configured).expanduser().resolve()
+            scope["inputSHA256"] = sha256(override.read_bytes()).hexdigest()
     directory = snapshot_directory(settings, scope)
     path = directory / f"{entity}.json"
     if path.exists():
@@ -51,8 +61,20 @@ def postgres_input(settings, entity, explicit, configured, *, include_completed=
             raise ValueError(f"Frozen source snapshot differs from its manifest: {path}")
         click.echo(f"Reusing frozen {entity.replace('_', ' ')} source: {path}")
         return path
-    click.echo(f"Reading {entity.replace('_', ' ')} from PostgreSQL")
-    rows = fetch_postgres_rows(settings, entity, include_completed=include_completed)
+    origin = "frozen source override" if override is not None else "PostgreSQL"
+    click.echo(f"Reading {entity.replace('_', ' ')} from {origin}")
+    if override is not None:
+        from pg2mongo.customer_import import read_customer_extract
+        wanted = set(customer_ids)
+        rows = [row for row in read_customer_extract(override) if row.get("id") in wanted]
+    elif customer_ids is not None:
+        rows = fetch_postgres_rows(settings, entity, customer_ids=customer_ids)
+    else:
+        rows = fetch_postgres_rows(settings, entity, include_completed=include_completed)
+    if customer_ids is not None:
+        found = [row.get("id") for row in rows]
+        if len(found) != len(set(found)) or set(found) != set(customer_ids):
+            raise ValueError("Scoped customer source has missing or duplicate invoice/pickup customer IDs")
     # Atomic, non-overwriting publication; a failed capture never becomes reusable.
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as stream:
         temp = Path(stream.name)

@@ -137,13 +137,20 @@ reconciliation reports are saved privately by the CLI.
 | 4 | Employees | PostgreSQL employees and durable identity mappings. |
 | 5 | Predefined routes | PostgreSQL pickup coverage routes (not daily routes). |
 | 6 | Invoice descriptions | PostgreSQL invoice-description shortcut catalog. |
-| 7 | Customers | One customer per PostgreSQL ID, preserving each balance and source name. |
+| 7 | Customers | Only senders/receivers referenced by the selected invoices and pickups, preserving each original balance and name. |
 | 8 | Containers | PostgreSQL containers, preserving source identities. |
 | 9 | Deliveries | PostgreSQL delivery records through the end date, including older references needed by invoices. |
 | 10 | Income statements | PostgreSQL income statements in the modification-date window; invoice-linked dependencies may also be imported. |
 | 11 | Invoices | Completed, non-void invoices in the modification-date window, their authoritative details, printed pieces and selected balanced journal entries. |
 | 12 | Pickups | All open appointments, including those outside the selected month. |
 | 13 | User activity | PostgreSQL activity within the selected calendar month. |
+
+The full run imports only customers needed by its invoices and pickups. Invoice
+customers use the exact modification-date window and invoice limit selected for
+this run; pickup customers follow the pickup scope (the complete open backlog
+by default, including appointments outside the invoice date window). Full-catalog
+customer snapshots are never reused for this scoped step. Use the standalone
+`pg2mongo transfer customer` command when you intentionally want every customer.
 
 Customer duplicates remain separate, even when names or phones match. Missing
 names are preserved as empty strings as in the old importer; blank/placeholder
@@ -160,7 +167,7 @@ Always specify dates for a one-month migration. Without dates, invoices and inco
 
 The one-month window is inclusive. Invoice and income statement filters use
 source modification dates (UTC); activity uses its own date filter. Master
-data and dependencies are not restricted to that month.
+data other than invoice customers, and necessary pickup customers, are not restricted to that month.
 
 Unsupported histories include standalone journals, void/pending invoices, loans, documents, inventory, daily routes and historical invoice activity/tracking. Review exclusions and complete any required separate imports before cutover.
 
@@ -178,7 +185,7 @@ pg2mongo transfer user
 pg2mongo transfer employee
 pg2mongo transfer predefined-route
 pg2mongo transfer invoice-description
-pg2mongo transfer customer
+pg2mongo transfer customer  # Standalone action: imports ALL customers.
 pg2mongo transfer container
 pg2mongo transfer delivery --start-date 1900-01-01 --end-date 2026-11-30
 pg2mongo transfer income-statement --start-date 2026-11-01 --end-date 2026-11-30
