@@ -11,7 +11,7 @@ exact unique usernames, never a numeric legacy actor ID alone.
 
 ## Freeze the source
 
-Preferred source is the PostgreSQL `user_activities` table. The exporter
+Preferred source is the PostgreSQL `user_activity` table in the configured `[postgres].schema_name`. The exporter
 takes a repeatable-read read-only snapshot, counts the selected source before
 export and produces ascending JSON batches (at most 1,000 rows / 16 MiB)
 with a manifest. Export into a new restricted directory, outside Git:
