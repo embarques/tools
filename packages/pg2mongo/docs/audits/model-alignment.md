@@ -1,3 +1,5 @@
+> Historical engineering report; for the current operator workflow, use [MIGRATION.md](../../MIGRATION.md).
+
 # Import model alignment report — December 10, 2026
 
 ## Result and scope

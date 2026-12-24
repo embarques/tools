@@ -1,3 +1,5 @@
+> Technical reference. For the complete operator workflow, use [MIGRATION.md](../../MIGRATION.md).
+
 # Tenares User Activity migration
 
 Use the EMSYS API operations CLI built with the User Activity importer from

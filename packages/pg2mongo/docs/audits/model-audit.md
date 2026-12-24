@@ -1,6 +1,8 @@
+> Historical engineering report; for the current operator workflow, use [MIGRATION.md](../../MIGRATION.md).
+
 # Current model alignment
 
-The [December 10 model alignment report](MODEL_ALIGNMENT_REPORT.md) supersedes
+The [December 10 model alignment report](model-alignment.md) supersedes
 the earlier bank-application defaults and validation limits recorded below.
 The historical audit remains as context.
 
@@ -42,7 +44,7 @@ Journal identity now uses the explicit `pg2mongo` namespace to avoid pretending
 numeric transaction IDs equal the API bridge's transaction-number identity.
 Do not mix these workflows without source identity reconciliation.
 
-Read [FRESH_TENANT.md](FRESH_TENANT.md) for scope, commands, and unresolved launch
+Read [MIGRATION.md](../../MIGRATION.md) for scope, commands, and unresolved launch
 gates. In particular, the source query does not import a complete ledger or bank
 settlement evidence. Automated fixtures do not certify actual Tenares data,
 source completeness, account equivalence, report totals, or Firebase access.

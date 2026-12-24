@@ -1,3 +1,5 @@
+> Technical reference. For the complete operator workflow, use [MIGRATION.md](../../MIGRATION.md).
+
 # Tenares container migration
 
 Freeze the source and pause EMSYS writes and legacy sync. Export every page of

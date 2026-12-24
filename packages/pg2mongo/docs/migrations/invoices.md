@@ -1,3 +1,5 @@
+> Technical reference. For the complete operator workflow, use [MIGRATION.md](../../MIGRATION.md).
+
 # Historical Tenares invoice migration
 
 This is the historical PostgreSQL importer, not the API's recent live bridge.

@@ -1,7 +1,7 @@
 
 # pg2mongo
 
-For the Tenares launch, follow [the fresh-tenant cutover runbook](FRESH_TENANT.md).
+For a new company, follow [MIGRATION.md](MIGRATION.md), the single end-to-end operator guide.
 The existing transfer scope is not a complete accounting migration. Run
 `audit-source`, `check-target --setup-only`, and the final administrator check.
 
@@ -15,8 +15,8 @@ clean, incremental, and developer-friendly way.
 |---------|----------------|------------------|
 | `transfer all` | All entities (see below) | All collections |
 | `transfer branch` | `branch` | `branches` |
-| `transfer customer` | `vwcustomer_api` | `customers` |
-| `transfer container` | `container` | `containers` |
+| `transfer customer` | Complete frozen legacy customer extract | `customers`, `legacy_customer_id_mappings` |
+| `transfer container` | Complete frozen legacy container extract and source sequence evidence | `containers` |
 | `transfer delivery` | `vwdelivery_api` | `deliveries` |
 | `transfer employee` | Frozen Tenares employee list JSON | `employees`, `legacy_employee_id_mappings` |
 | `transfer income-statement` | `income_statement` | `income_statements` |
@@ -195,7 +195,7 @@ Provision and seed the tenant with `emsys-cli tenant create` first. Importer set
 pg2mongo init-indexes
 ```
 
-### Full init with drop/recreate indexes
+### Collection and index initialization (non-destructive)
 
 ```bash
 pg2mongo init-db  # --drop-existing is disabled
@@ -232,7 +232,7 @@ Run every entity in dependency order:
 
 **predefined-route → invoice-description → branch → employee → user → customer → container → delivery → income-statement → invoice → pickup → user-activity**
 
-Configure and preview the [Tenares employee migration](EMPLOYEE_MIGRATION.md) first. The full import requires a frozen employee extract, the target company ID, a prepared audit user, and the API operations CLI.
+Configure and preview the [Tenares employee migration](docs/migrations/employees.md) first. The full import requires a frozen employee extract, the target company ID, a prepared audit user, and the API operations CLI.
 
 #### Examples
 
@@ -264,12 +264,9 @@ pg2mongo -c packages/pg2mongo/db.toml transfer all --approve-invoice-scope --sta
 
 #### First-time full import
 
-```bash
-source .venv/bin/activate
-pg2mongo test-connection
-pg2mongo init-indexes
-pg2mongo transfer all --approve-invoice-scope --start-date 2022-01-01 -v
-```
+Follow [MIGRATION.md](MIGRATION.md). Fresh tenants need imported branches/users,
+a prepared audit administrator, frozen extracts, and an authorized tenant token
+before running the dependent imports.
 
 #### Behavior by entity
 
@@ -337,7 +334,7 @@ pg2mongo transfer all --start-date 2026-01-01 --limit 50 --dry-run -v
 
 ### Customers
 
-See [Customer migration](CUSTOMER_MIGRATION.md). Import users first, then review
+See [Customer migration](docs/migrations/customers.md). Import users first, then review
 the complete frozen Tenares customers extract. Customer imports do not use dates
 or limits, including when called by `transfer all`.
 
@@ -349,7 +346,7 @@ pg2mongo -c db.toml transfer customer --input /restricted/customers.json
 
 ### Invoices
 
-See [Invoice migration](INVOICE_MIGRATION.md). Review the frozen source snapshot
+See [Invoice migration](docs/migrations/invoices.md). Review the frozen source snapshot
 and private identity/financial manifest before approving the historical scope.
 Invoice, detail, piece catalog and selected journal writes are atomic per invoice;
 catalog row IDs are independent of embedded legacy IDs.
@@ -364,7 +361,7 @@ history, documents, tracking and activity are separate migration resources.
 
 ### Pickups
 
-See [Pickup migration](PICKUP_MIGRATION.md). Configure the complete frozen
+See [Pickup migration](docs/migrations/pickups.md). Configure the complete frozen
 open backlog; completed history is optional. The pickup calendar window is
 independent of the invoice modification window.
 
@@ -376,7 +373,7 @@ pg2mongo -c db.toml transfer pickup --include-completed --start-date 2022-01-01 
 
 ### Containers
 
-See [Container migration](CONTAINER_MIGRATION.md). Import the entire frozen
+See [Container migration](docs/migrations/containers.md). Import the entire frozen
 source extract; date filters apply only to dependent transaction history.
 
 ```bash
@@ -391,7 +388,7 @@ has been imported.
 
 ### Employees, users, branches (full sync)
 
-Follow [Employee migration](EMPLOYEE_MIGRATION.md) to prepare the frozen extract,
+Follow [Employee migration](docs/migrations/employees.md) to prepare the frozen extract,
 active catalogs, audit user, and Go operations CLI before running employee imports.
 
 ```bash
@@ -536,8 +533,7 @@ diff and update mappings/tests before refreshing the contract with
 The bundled `api_contract.json` records the reviewed API revision and exact source
 hashes, including local changes to those files.
 
-Except for employees and invoice descriptions, transfers run directly from Postgres to MongoDB using the bundled, reviewed
-contract. Employee imports require the Go API operations binary; its API service owns all employee writes.
+Imports use PostgreSQL and frozen legacy extracts with the reviewed contract. Employees and User Activity use the Go operations binary; predefined routes and invoice descriptions use the tenant HTTP API.
 Every active document builder checks BSON names, nested types, numeric ranges,
 ObjectIDs, and date/array shapes against that contract. This is storage validation;
 it does not replace all API service rules or a staging database import.
@@ -548,13 +544,13 @@ Mongo customer ObjectIDs. Missing or ambiguous mappings fail. Pickup resolution 
 batched. Dry runs also resolve customer references, so their prerequisite customers
 must already exist in the target; dry-running `all` does not create those customers.
 
-See [the model audit](MODEL_AUDIT.md) for changed mappings and rollout limitations.
+See [the model audit](docs/audits/model-audit.md) for changed mappings and rollout limitations.
 
 ## Lookup table imports
 
 The `transfer tables` command remains available for cities. Its invoice-description
 option now delegates to the API-based catalog import; no direct Mongo catalog writes.
-Follow [Invoice description migration](INVOICE_DESCRIPTION_MIGRATION.md) for the frozen extract, API URL and bearer token.
+Follow [Invoice description migration](docs/migrations/invoice-descriptions.md) for the frozen extract, API URL and bearer token.
 
 ```sh
 pg2mongo transfer tables --tables city --dry-run
@@ -566,7 +562,7 @@ Legacy users are inserted only when missing; existing users and their Firebase i
 
 ## Current API model alignment
 
-Read [MODEL_ALIGNMENT_REPORT.md](MODEL_ALIGNMENT_REPORT.md) for the current mappings,
+Read the [historical alignment report](docs/audits/model-alignment.md) for prior mappings,
 accounting assumptions and verification. Transfers now reject incomplete records,
 unresolved tenant references and invalid financial invariants before writes.
 Use `pg2mongo -c <staging-config> check-target --models-only` to inspect stored
@@ -574,12 +570,12 @@ objects without requiring administrator or historical origin evidence.
 Historical receipts are already applied to the imported invoice balances; they
 are not queued as new deferred receipts or replayed as payments.
 
-For ordered company onboarding and a year-range import, follow
-[Database migration](DATABASE_MIGRATION.md).
+For ordered company onboarding and a scoped import, follow
+[MIGRATION.md](MIGRATION.md).
 
 ## User Activity
 
-See [User Activity migration](USER_ACTIVITY_MIGRATION.md) for frozen batch
+See [User Activity migration](docs/migrations/user-activity.md) for frozen batch
 export, API preview/apply, source and stable identity reconciliation.
 
 ```bash
@@ -593,7 +589,7 @@ activity export; use `--approve-activity-anomalies` after review if needed.
 
 ### Predefined route catalog
 
-See [PREDEFINED_ROUTE_MIGRATION.md](PREDEFINED_ROUTE_MIGRATION.md) for the frozen extract, explicit ID collision review, API grants and appointment filter verification.
+See [PREDEFINED_ROUTE_MIGRATION.md](docs/migrations/predefined-routes.md) for the frozen extract, explicit ID collision review, API grants and appointment filter verification.
 
 ```sh
 pg2mongo -c db.toml transfer predefined-route --dry-run

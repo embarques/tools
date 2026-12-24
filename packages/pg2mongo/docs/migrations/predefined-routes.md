@@ -1,3 +1,5 @@
+> Technical reference. For the complete operator workflow, use [MIGRATION.md](../../MIGRATION.md).
+
 # Tenares predefined route migration
 
 Predefined routes are reusable appointment city/ZIP coverage filters, not crews,

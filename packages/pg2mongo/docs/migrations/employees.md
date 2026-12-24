@@ -1,3 +1,5 @@
+> Technical reference. For the complete operator workflow, use [MIGRATION.md](../../MIGRATION.md).
+
 # Tenares employee cutover
 
 The sole employee writer is the **Go operations CLI from emsys-api**, not a
@@ -84,7 +86,7 @@ rerun. Back up the mapping collection with the tenant DB.
 ## Full import by date
 
 ```sh
-pg2mongo -c db.toml transfer all --start-date 2022-01-01 --end-date 2026-12-23 -v
+pg2mongo -c db.toml transfer all --approve-invoice-scope --start-date 2022-01-01 --end-date 2026-12-23 -v
 ```
 
 The date window remains unchanged for historical entities; employees use the

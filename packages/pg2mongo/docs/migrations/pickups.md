@@ -1,3 +1,5 @@
+> Technical reference. For the complete operator workflow, use [MIGRATION.md](../../MIGRATION.md).
+
 # Tenares appointment migration
 
 Freeze every page of `GET /api/pickup/sql/list_paginated/` for the complete

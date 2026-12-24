@@ -1,3 +1,5 @@
+> Technical reference. For the complete operator workflow, use [MIGRATION.md](../../MIGRATION.md).
+
 # Tenares customer migration
 
 1. Freeze the source and stop writes in the destination during migration.
