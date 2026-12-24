@@ -204,6 +204,21 @@ Reconcile other unmapped employees instead of bypassing the employee review.
 Verify label/sequence settings, tenant isolation and new invoice and payment
 workflows in rehearsal. Open today's closeout through the Portal before launch.
 
+## Reference: Administrator preparation recovery
+
+Use the current `dev` revisions of both repositories and rebuild `emsys-cli`
+as shown in step 1 before retrying a failed preparation. The command checks the
+registered company ID, verifies the Firebase UID/email, and merges the existing
+Firestore profile without deleting unrelated fields. A profile or Auth claim
+linked to another company is rejected before tenant preparation.
+
+If the command reports an invalid result, it may already have written records.
+Verify the target and existing administrator before retrying with the same
+configuration. Older CLI versions may have replaced the Firestore profile:
+compare it to a trusted backup and reconcile missing fields explicitly. The
+updated command restores a missing UID from the verified identity, not other
+previously deleted profile data.
+
 ## Reference: Administrator overrides
 
 The normal commands read `[admin]` from db.toml. Optional flags override values

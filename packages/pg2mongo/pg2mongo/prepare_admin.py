@@ -60,7 +60,8 @@ def prepare_administrator(client, settings, admin):
         raise ValueError("Administrator email belongs to another tenant user; reconcile that identity explicitly")
     project = api_project_dir(settings)
     args = [str(Path(operations_cli(settings)).resolve()), "db", "prepare", "--name", name,
-            "--db-name", settings.mongo.db, "--resume", "--branch-id", str(admin.branch_id),
+            "--db-name", settings.mongo.db, "--resume", "--expected-company-id", company_id,
+            "--branch-id", str(admin.branch_id),
             "--admin-uid", uid, "--admin-email", email, "--admin-name", admin.name.strip()]
     if admin.service_account.strip():
         key = Path(admin.service_account).expanduser().resolve()
@@ -77,24 +78,49 @@ def prepare_administrator(client, settings, admin):
                MONGO_CLIENT_DATABASE=settings.mongo.registry_db)
     result = subprocess.run(args, env=env, cwd=project, capture_output=True, text=True, timeout=420)
     if result.returncode:
+        if "unknown flag: --expected-company-id" in result.stderr:
+            raise ValueError("Rebuild emsys-cli from API dev (make install-cli) before administrator preparation")
         error = result.stderr.strip().replace(uri, "[redacted Mongo URI]")
         if settings.mongo.password:
             error = error.replace(settings.mongo.password, "[redacted]")
         raise ValueError(f"EMSYS administrator preparation failed: {error or result.returncode}")
-    try:
-        payload = json.loads(result.stdout)
-        returned = payload["administrator"]
-        if (payload["company"]["id"] != company_id or payload["database"] != settings.mongo.db
-                or payload["firebaseLinked"] is not True or returned["uid"] != uid
-                or returned["email"].casefold() != email.casefold()
-                or returned["branch"]["id"] != admin.branch_id):
-            raise ValueError("EMSYS administrator result does not match the requested tenant identity")
-    except (KeyError, TypeError, AttributeError, json.JSONDecodeError) as exc:
-        raise ValueError("Invalid EMSYS administrator preparation result; reconcile before retrying") from exc
+    validate_prepare_result(result.stdout, company_id, settings.mongo.db, admin)
     errors = administrator_errors(db, uid)
     if errors:
         raise ValueError("; ".join(errors))
     return company_id
+
+
+def validate_prepare_result(stdout, company_id, database, admin):
+    """Fail closed with the exact failing JSON field, without exposing raw output."""
+    suffix = "; preparation may have committed; check the tenant before retrying"
+    try:
+        payload = json.loads(stdout)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"Invalid EMSYS administrator preparation result: stdout is not a single JSON object "
+            f"(line {exc.lineno}, column {exc.colno}); rebuild emsys-cli from dev{suffix}"
+        ) from None
+    checks = (
+        (("company", "id"), company_id),
+        (("database",), database),
+        (("firebaseLinked",), True),
+        (("administrator", "uid"), admin.uid.strip()),
+        (("administrator", "email"), admin.email.strip().casefold()),
+        (("administrator", "branch", "id"), admin.branch_id),
+    )
+    for path, expected in checks:
+        label = ".".join(path)
+        actual = payload
+        for key in path:
+            if not isinstance(actual, dict) or key not in actual:
+                raise ValueError(f"Invalid EMSYS administrator preparation result: missing {label}{suffix}")
+            actual = actual[key]
+        if label == "administrator.email" and isinstance(actual, str):
+            actual = actual.casefold()
+        if type(actual) is not type(expected) or actual != expected:
+            # Deliberately omit actual values; stdout can contain credentials or personal data.
+            raise ValueError(f"EMSYS administrator result does not match requested {label}{suffix}")
 
 
 @click.command("prepare-admin")
