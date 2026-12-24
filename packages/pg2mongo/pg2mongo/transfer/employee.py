@@ -6,7 +6,7 @@ import click
 
 from pg2mongo.clients import connect_mongo
 from pg2mongo.cli.context import resolve_verbose, verbose_option
-from pg2mongo.employee_import import import_employees, operations_cli, read_extract
+from pg2mongo.employee_import import import_employees, operations_cli, read_extract, verify_operations_cli
 from pg2mongo.employee_mapping import resolve_company
 from pg2mongo.transfer.common import resolve_settings_from_ctx
 from pg2mongo.source_snapshot import legacy_input
@@ -15,7 +15,7 @@ from pg2mongo.source_snapshot import legacy_input
 def employee_input(settings, input_path, dry_run):
     path = legacy_input(settings, "employee", input_path, settings.transfer.employee_extract)
     read_extract(path)
-    operations_cli(settings)
+    verify_operations_cli(operations_cli(settings))
     if not dry_run and not settings.employee_actor_uid:
         raise click.ClickException("Set admin.uid (or transfer.employee_actor_uid for a separate audit user)")
     return path

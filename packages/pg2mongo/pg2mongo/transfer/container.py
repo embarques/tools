@@ -49,6 +49,6 @@ def container_cmd(ctx, input_path, report_path, start_date, end_date, limit, dry
         if result["blocked"]:
             raise click.ClickException("Review findings block container writes.")
         elif not dry_run:
-            click.echo(f"After all dependent imports: emsys-cli db migrate --company {company_id}")
+            click.echo(f"After all dependent imports: emsys-ops db migrate --company {company_id}")
     except (ValueError, OSError) as exc:
         raise click.ClickException(str(exc)) from exc

@@ -55,7 +55,7 @@ all records are transferred. Standalone and limited imports require this step
 after importing the rest of the dependent records:
 
 ```bash
-emsys-cli db migrate --company <companyObjectID>
+emsys-ops db migrate --company <companyObjectID>
 ```
 
 This promotes remaining aliases, installs the API-managed indexes and reconciles

@@ -39,7 +39,7 @@ def create_unique_index(db: Database, collection_name: str, keys: List[Tuple[str
 
 def ensure_business_indexes(db: Database, *, drop_existing: bool = False) -> None:
     if drop_existing:
-        raise ValueError("Index replacement is managed by emsys-cli db migrate; --drop-existing is disabled")
+        raise ValueError("Index replacement is managed by emsys-ops db migrate; --drop-existing is disabled")
     # Do not impose historical uniqueness rules (customer name/phone, pickup address,
     # userName, or closeout date) that the current application does not require.
     for cname in (cols.INVOICES,):
