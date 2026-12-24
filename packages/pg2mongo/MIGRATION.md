@@ -129,13 +129,18 @@ reconciliation reports are saved privately by the CLI.
 | 4 | Employees | PostgreSQL employees and durable identity mappings. |
 | 5 | Predefined routes | PostgreSQL pickup coverage routes (not daily routes). |
 | 6 | Invoice descriptions | PostgreSQL invoice-description shortcut catalog. |
-| 7 | Customers | PostgreSQL customer records and identity mappings. |
+| 7 | Customers | One customer per PostgreSQL ID, preserving each balance and source name. |
 | 8 | Containers | PostgreSQL containers, preserving source identities. |
 | 9 | Deliveries | PostgreSQL delivery records through the end date, including older references needed by invoices. |
 | 10 | Income statements | PostgreSQL income statements in the modification-date window; invoice-linked dependencies may also be imported. |
 | 11 | Invoices | Completed, non-void invoices in the modification-date window, their authoritative details, printed pieces and selected balanced journal entries. |
 | 12 | Pickups | All open appointments, including those outside the selected month. |
 | 13 | User activity | PostgreSQL activity within the selected calendar month. |
+
+Customer duplicates remain separate, even when names or phones match. Missing
+names are preserved as empty strings as in the old importer; blank/placeholder
+names and duplicate contact groups are informational report findings. Previously
+merged target identities require explicit reconciliation before any customer writes.
 
 After importing, the importer runs the Rust CLI tenant migration to reconcile fields,
 indexes and sequences. It stops at the first failed resource; earlier writes

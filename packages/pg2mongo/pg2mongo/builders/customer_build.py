@@ -104,7 +104,7 @@ def build_customer_doc(row, users=None, *, members=None, existing=None):
 
     doc = {
         "legacyCustomerId": canonical,
-        "name": str(row.get("name") or "").strip(),
+        "name": row.get("name") or "",
         "email": str(row.get("email") or "").strip(),
         "customerType": customer_type(row),
         "IDNumber": "" if row.get("id_number") is None else str(row["id_number"]),

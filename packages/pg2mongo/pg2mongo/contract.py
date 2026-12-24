@@ -259,9 +259,25 @@ def validate_record(kind, doc):
     required to decode historical records. Missing operational identity or broken
     financial invariants must fail before writes.
     """
+    return _validate_record(kind, doc, _REQUIRED[kind])
+
+
+def validate_historical_customer(doc):
+    """Preserve unnamed legacy customers without relaxing normal record validation."""
+    legacy = doc.get('legacyCustomerId')
+    _validate('uint32', legacy, 'customer.legacyCustomerId')
+    if legacy == 0:
+        raise ValueError('customer.legacyCustomerId: nonzero source identity required')
+    if not isinstance(doc.get('name'), str):
+        raise ValueError('customer.name: historical names must remain strings')
+    required = tuple(key for key in _REQUIRED['customer'] if key != 'name')
+    return _validate_record('customer', doc, required)
+
+
+def _validate_record(kind, doc, required):
     from pg2mongo.money import cents, balanced_accounts
     validate_document(kind, doc)
-    for key in _REQUIRED[kind]:
+    for key in required:
         value = doc.get(key)
         if value is None or (isinstance(value, str) and not value.strip()):
             raise ValueError(f'{kind}.{key}: required import field')

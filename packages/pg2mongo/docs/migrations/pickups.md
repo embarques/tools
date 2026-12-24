@@ -42,7 +42,7 @@ ambiguous identities and unresolved customers block apply before pickup writes.
 - Keep each purpose string verbatim. A nonblank comment becomes exactly one row,
   `{purpose: "comment", unit: "", quantity: 0, description: <trimmed whole blob>}`.
   No NLP, splitting, inferred quantities, or conversion of CHARGE to PAYMENT.
-- Resolve customer parties through canonical merged legacy customer mappings.
+- Resolve customer parties through one-to-one legacy customer mappings.
   Use current customer contact fields and the source appointment address
   snapshot, preserving dirty address2 text exactly.
 - Keep historical sector and driver IDs/names using the API's BSON `id` field.

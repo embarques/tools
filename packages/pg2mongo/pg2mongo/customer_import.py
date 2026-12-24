@@ -13,7 +13,7 @@ from pg2mongo.builders.customer_build import (
 )
 from pg2mongo.customer_mapping import MAPPINGS, SOURCE_SYSTEM, resolve_customer_ids
 from pg2mongo.employee_import import write_report
-from pg2mongo.contract import validate_record
+from pg2mongo.contract import validate_historical_customer
 from pg2mongo.phones import normalize_phone_number
 
 PLACEHOLDERS = {"", "unknown", "n/a", "na", "none", "null", "sin nombre", "no name", "?", "-"}
@@ -111,15 +111,13 @@ def plan_customers(db, company_id, source, report):
             errors.append({"legacyCustomerId": key, "reason": str(exc)})
 
     users = audit_users(db, rows.values(), report)
-    targets, direct, contacts = {}, defaultdict(set), defaultdict(set)
-    for target in db[cols.CUSTOMERS].find({}, {"_id": 1, "legacyCustomerId": 1, "customerType": 1,
-                                              "name": 1, "phones": 1, "addresses": 1}):
+    targets, direct = {}, defaultdict(set)
+    for target in db[cols.CUSTOMERS].find({}, {"_id": 1, "legacyCustomerId": 1,
+                                              "customerType": 1, "addresses": 1}):
         target_id = target["_id"]
         targets[target_id] = target
         if target.get("legacyCustomerId"):
             direct[target["legacyCustomerId"]].add(target_id)
-        for contact in contact_keys(target.get("name"), [p.get("number") for p in target.get("phones", [])]):
-            contacts[contact].add(target_id)
 
     mappings = {}
     for alias in db[MAPPINGS].find({}):
@@ -128,67 +126,49 @@ def plan_customers(db, company_id, source, report):
             continue
         mappings[alias["_id"]] = alias
 
-    plan, claimed = [], {}
+    # Similar contacts are review information only. Source IDs are identities;
+    # never combine their balances, contacts, addresses or downstream references.
+    report["duplicateGroups"] = [
+        {"legacyCustomerIds": [row["id"] for row in group]}
+        for group in customer_groups(rows) if len(group) > 1
+    ]
+    plan, claimed = [], set()
     invalid_types = {entry["legacyCustomerId"] for entry in report["unmappedCustomerTypes"]}
-    for group in customer_groups(rows):
-        ids = [row["id"] for row in group]
-        group_ids = set(ids)
-        canonical = ids[0]
-        entry = {"legacyCustomerIds": ids, "canonicalLegacyCustomerId": canonical}
-        if len(group) > 1:
-            report["duplicateGroups"].append(entry)
-        # Report source conflicts even when another reconciliation issue exists.
-        if not group_ids & invalid_types:
-            try:
-                types = {customer_type(row) for row in group}
-                balances = {account_balance(row) for row in group}
-                if len(types) > 1 or len(balances) > 1:
-                    report["mergeConflicts"].append({**entry, "values": [
-                        {"legacyCustomerId": row["id"], "customerType": customer_type(row),
-                         "accountBalance": str(account_balance(row))} for row in group]})
-                    continue
-            except ValueError:
+    for key in sorted(rows):
+        row = rows[key]
+        entry = {"legacyCustomerIds": [key], "canonicalLegacyCustomerId": key}
+        candidates = set(direct[key])
+        alias = mappings.get(key)
+        if alias:
+            if alias.get("canonicalLegacyCustomerId") != key:
+                errors.append({**entry, "reason": "Previously merged source identity requires explicit reconciliation; automatic splitting is unsafe"})
                 continue
-        group_targets = set()
-        contact_targets = set()
-        for row in group:
-            key = row["id"]
-            group_targets.update(direct[key])
-            alias = mappings.get(key)
-            if alias:
-                group_targets.add(alias.get("emsysCustomerId"))
-                target = targets.get(alias.get("emsysCustomerId"))
-                if not target or target.get("legacyCustomerId") != alias.get("canonicalLegacyCustomerId"):
-                    errors.append({**entry, "reason": f"Stale or invalid mapping for {key}"})
-            for contact in contact_keys(row.get("name"), source_phones(row)):
-                contact_targets.update(contacts[contact])
-        if len(group_targets) > 1 or contact_targets - group_targets:
-            errors.append({**entry, "reason": "Multiple existing customers or unmapped matching customer; reconcile manually",
-                           "targetIds": sorted(map(str, group_targets | contact_targets))})
+            candidates.add(alias.get("emsysCustomerId"))
+        if len(candidates) > 1:
+            errors.append({**entry, "reason": "Multiple customers for one source ID; reconcile manually",
+                           "targetIds": sorted(map(str, candidates))})
             continue
-        existing = targets.get(next(iter(group_targets))) if group_targets else None
-        if group_targets and (existing is None or not isinstance(existing["_id"], ObjectId)
-                              or existing.get("legacyCustomerId") not in group_ids):
-            errors.append({**entry, "reason": "Existing canonical identity is missing or outside the source group"})
+        existing = targets.get(next(iter(candidates))) if candidates else None
+        if candidates and (existing is None or not isinstance(existing["_id"], ObjectId)
+                           or existing.get("legacyCustomerId") != key):
+            errors.append({**entry, "reason": "Existing source identity or mapping is invalid"})
             continue
         if existing:
-            canonical = existing["legacyCustomerId"]
-            entry["canonicalLegacyCustomerId"] = canonical
             target_id = existing["_id"]
             if target_id in claimed:
-                errors.append({**entry, "reason": "Existing merged customer now belongs to separate source groups"})
+                errors.append({**entry, "reason": "Multiple source IDs refer to the same existing customer"})
                 continue
-            claimed[target_id] = canonical
+            claimed.add(target_id)
             entry["emsysCustomerId"] = str(target_id)
-        if group_ids & invalid_types:
+        if key in invalid_types:
             continue
         try:
-            if existing and existing.get("customerType") != next(iter(types)):
+            if existing and existing.get("customerType") != customer_type(row):
                 report["mergeConflicts"].append({**entry, "reason": "Existing customerType is immutable",
-                                                  "existingCustomerType": existing.get("customerType")})
+                                                "existingCustomerType": existing.get("customerType")})
                 continue
-            doc = build_customer_doc(rows[canonical], users, members=group, existing=existing)
-            validate_record("customer", doc)
+            doc = build_customer_doc(row, users, existing=existing)
+            validate_historical_customer(doc)
         except (ValueError, TypeError, KeyError) as exc:
             errors.append({**entry, "reason": str(exc)})
             continue
@@ -228,6 +208,8 @@ def apply_group(db, company_id, entry, doc, existing, session):
 def import_customers(db, company_id, path, report_path, *, dry_run):
     source = read_customer_extract(path)
     report = {"companyId": company_id, "sourceCount": len(source), "dryRun": dry_run,
+              "identityPolicy": "one-customer-per-source-id",
+              "missingNamePolicy": "preserve-empty-string",
               "duplicateGroups": [], "mergeConflicts": [], "unresolvedUsers": [],
               "unmappedCustomerTypes": [], "placeholderNames": [], "errors": [], "committed": 0}
     plan = plan_customers(db, company_id, source, report)
@@ -240,7 +222,7 @@ def import_customers(db, company_id, path, report_path, *, dry_run):
                         "unmappedCustomerTypes": len(report["unmappedCustomerTypes"]),
                         "placeholderNames": len(report["placeholderNames"]), "errors": len(report["errors"])}
     report["blocked"] = any(report[key] for key in (
-        "mergeConflicts", "unmappedCustomerTypes", "placeholderNames", "errors"))
+        "mergeConflicts", "unmappedCustomerTypes", "errors"))
     write_report(report_path, report)
     if dry_run:
         return report
