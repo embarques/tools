@@ -1,10 +1,12 @@
-"""Frozen, ordered PostgreSQL export in the Go migration CLI's batch format."""
+"""Frozen, ordered PostgreSQL export in the Rust migration CLI batch format."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
+
+from psycopg import Error as PostgresError, sql
 
 from pg2mongo.employee_import import write_report
 from pg2mongo.user_activity_import import MAX_BYTES, MAX_ROWS
@@ -22,8 +24,8 @@ SELECT a.id,
        COALESCE(to_jsonb(a)->>'created_by', '') AS created_by,
        COALESCE(a.created_by_id, 0) AS created_by_id,
        u.username AS source_username
-FROM user_activities a
-LEFT JOIN auth_user u ON u.id = a.created_by_id
+FROM {activity_table} a
+LEFT JOIN {users_table} u ON u.id = a.created_by_id
 """
 
 
@@ -37,7 +39,15 @@ def write_batch(directory, number, encoded, first, last):
             "sha256": sha256(raw).hexdigest(), "bytes": len(raw)}
 
 
-def export_user_activities(pg, output_dir, *, source_database, start=None, end=None):
+def export_user_activities(pg, output_dir, *, source_database, source_schema="public", start=None, end=None):
+    try:
+        return _export_user_activities(pg, output_dir, source_database=source_database,
+                                       source_schema=source_schema, start=start, end=end)
+    except PostgresError:
+        raise ValueError("PostgreSQL activity export failed; check [postgres] schema and user_activity/auth_user table access") from None
+
+
+def _export_user_activities(pg, output_dir, *, source_database, source_schema, start=None, end=None):
     """No source mutations; count and rows come from the same read-only snapshot."""
     if start and end and start > end:
         raise ValueError("Activity export start date must precede end date")
@@ -51,20 +61,24 @@ def export_user_activities(pg, output_dir, *, source_database, start=None, end=N
         conditions.append("a.time_created <= %s")
         params.append(end)
     where = " WHERE " + " AND ".join(conditions) if conditions else ""
+    activity_table = sql.Identifier(source_schema, "user_activity")
+    export_query = sql.SQL(EXPORT_SQL).format(
+        activity_table=activity_table, users_table=sql.Identifier(source_schema, "auth_user"))
     pg.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    pg.execute("SET LOCAL statement_timeout = '60s'")
     with pg.cursor() as cursor:
         cursor.execute("SHOW TIME ZONE")
         timezone_name = next(iter(cursor.fetchone().values()))
-        cursor.execute("SELECT COUNT(*) AS count FROM user_activities a" + where, tuple(params))
+        cursor.execute(sql.SQL("SELECT COUNT(*) AS count FROM {} a").format(activity_table) + sql.SQL(where), tuple(params))
         count = cursor.fetchone()["count"]
     manifest = {"format": "tenares-user-activities-v1", "sourceCount": count,
-                "scope": {"sourceDatabase": source_database, "table": "user_activities",
+                "scope": {"sourceDatabase": source_database, "schema": source_schema, "table": "user_activity",
                           "dateField": "time_created", "from": start, "to": end,
                           "postgresTimezone": timezone_name, "snapshot": "REPEATABLE READ READ ONLY",
                           "exportedAt": datetime.now(timezone.utc).isoformat()}, "batches": []}
     encoded, size, previous, first, exported = [], 2, 0, None, 0
     with pg.cursor(name="pg2mongo_user_activity_export") as cursor:
-        cursor.execute(EXPORT_SQL + where + " ORDER BY a.id", tuple(params))
+        cursor.execute(export_query + sql.SQL(where + " ORDER BY a.id"), tuple(params))
         for record in cursor:
             row = dict(record)
             source_username = row.pop("source_username", None)

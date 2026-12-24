@@ -32,11 +32,11 @@ def activity_input(settings, input_path, *, validate=True, start_date=None, end_
         if path.exists():
             click.echo(f"Reusing frozen PostgreSQL activity snapshot: {path}")
         else:
-            click.echo(f"Reading PostgreSQL user_activities: {start or 'all history'} through {end or 'source cutoff'}")
+            click.echo(f"Reading PostgreSQL user_activity: {start or 'all history'} through {end or 'source cutoff'}")
             with TemporaryDirectory(dir=directory, prefix=".activity-") as stage:
                 staged = Path(stage) / "user-activities"
                 with connect_postgres(settings, verbose=verbose) as pg:
-                    result = export_user_activities(pg, staged, source_database=settings.postgres.db, start=start, end=end)
+                    result = export_user_activities(pg, staged, source_database=settings.postgres.db, source_schema=settings.postgres.schema_name, start=start, end=end)
                 load_activity_export(staged)
                 staged.rename(path)
             click.echo(f"Captured {result['sourceCount']:,} activities in {len(result['batches'])} batches: {path}")
@@ -93,7 +93,7 @@ def export_user_activity_cmd(ctx, output_dir, start_date, end_date, verbose):
         start = parse_user_date(start_date).isoformat() if start_date else None
         end = parse_user_date(end_date).replace(hour=23, minute=59, second=59, microsecond=999999).isoformat() if end_date else None
         with connect_postgres(settings, verbose=verbose) as pg:
-            result = export_user_activities(pg, output_dir, source_database=settings.postgres.db, start=start, end=end)
+            result = export_user_activities(pg, output_dir, source_database=settings.postgres.db, source_schema=settings.postgres.schema_name, start=start, end=end)
         click.echo(f"Exported {result['sourceCount']} activities in {len(result['batches'])} batches; manifest at {Path(output_dir).expanduser().resolve() / 'manifest.json'}")
     except (ValueError, OSError) as exc:
         raise click.ClickException(str(exc)) from exc
