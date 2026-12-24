@@ -85,7 +85,10 @@ pg2mongo check-target --setup-only
 pg2mongo transfer employee --dry-run
 ```
 
-Review the employee report. Add missing titles/departments if reported.
+Review the employee report and its `catalogActions`. Existing title/department names
+are reused when only capitalization differs. Missing source labels are preserved
+and added to the tenant catalogs during apply; inactive or ambiguous catalog
+entries still block import. No role or permission remapping is performed.
 When the only unmapped employee is the prepared administrator, set
 `employee_reconciled_existing = true` in the existing `[transfer]` section.
 

@@ -48,7 +48,7 @@ def preview_report(db, company_id, rows):
     report = {
         "companyId": company_id, "sourceSystem": SOURCE_SYSTEM,
         "sourceCount": len(rows), "catalogStrategy": "preserve-or-approved-remap",
-        "rows": [], "catalogs": {}, "branches": {}, "duplicateNames": {},
+        "rows": [], "catalogs": {}, "catalogActions": {}, "branches": {}, "duplicateNames": {},
         "errors": [],
     }
     try:
@@ -66,12 +66,36 @@ def preview_report(db, company_id, rows):
     report["duplicateNames"] = {name: count for name, count in names.items() if count > 1}
     catalogs = {}
     for key, collection in (("title", cols.EMPLOYEE_TITLES), ("department", cols.EMPLOYEE_DEPARTMENTS)):
-        active = {item["name"] for item in db[collection].find(
-            {"active": True}, {"name": 1}
-        ) if isinstance(item.get("name"), str)}
-        catalogs[key] = active
-        values = {row[key].strip() for row in rows if isinstance(row.get(key), str)}
-        report["catalogs"][key] = {value: value in active for value in sorted(values)}
+        names = {}
+        for item in db[collection].find({}, {"name": 1, "active": 1}).limit(65536):
+            name = str(item.get("name") or "").strip()
+            names.setdefault(name.lower(), []).append((name, item.get("active") is True))
+        if "" in names or any(len(items) != 1 for items in names.values()):
+            report["errors"].append(f"Invalid or ambiguous names in {collection}")
+        if sum(len(items) for items in names.values()) > 65535:
+            report["errors"].append(f"{collection} exceeds uint16 capacity")
+        actions = {}
+        for row in rows:
+            raw = row.get(key)
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            value = raw.strip()
+            matches = names.get(value.lower(), [])
+            if len(matches) > 1:
+                action = {"status": "reconcile", "error": "ambiguous catalog names"}
+            elif matches and not matches[0][1]:
+                action = {"status": "reconcile", "error": "catalog entry is inactive"}
+            elif matches:
+                action = {"status": "existing", "targetName": matches[0][0]}
+            else:
+                # Keep the source meaning; a missing name is created on apply.
+                action = {"status": "wouldCreate", "targetName": value}
+                names[value.lower()] = [(value, True)]
+            actions.setdefault(value, action)
+        catalogs[key] = actions
+        report["catalogs"][key] = {value: item["status"] != "reconcile"
+                                   for value, item in sorted(actions.items())}
+        report["catalogActions"][key] = actions
     branches = {item["_id"]: item for item in db[cols.BRANCHES].find(
         {"_id": {"$in": list(BRANCH_CODES)}}, {"name": 1, "code": 1}
     )}
@@ -98,8 +122,8 @@ def preview_report(db, company_id, rows):
                     value = text_value(row, key)
                     if key in ("name", "title", "department") and not value:
                         errors.append(f"{key} is required")
-                    elif key in catalogs and value not in catalogs[key]:
-                        errors.append(f"{key} does not match an active catalog name")
+                    elif key in catalogs and catalogs[key].get(value, {}).get("status") == "reconcile":
+                        errors.append(f"{key}: {catalogs[key][value]['error']}")
                     elif key == "phone" and value and (
                         not normalize_phone_number(value) or not any(ch.isdecimal() for ch in value)
                     ):
