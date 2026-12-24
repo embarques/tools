@@ -11,7 +11,6 @@ import pytest
 from pg2mongo.contract import api_path, validate_record
 from pg2mongo.builders.branch_build import build_branch_doc
 from pg2mongo.builders.customer_build import build_customer_doc
-from pg2mongo.builders.employee_build import build_employee_doc
 from pg2mongo.builders.user_build import build_user_doc
 from pg2mongo.builders.container_build import build_container_doc
 from pg2mongo.builders.delivery_build import build_delivery_doc
@@ -52,7 +51,7 @@ def test_all_imported_objects_decode_through_actual_api_models(tmp_path):
     fixtures = {
         'branch': build_branch_doc({'id': 1, 'name': 'Main', 'code': 'MAIN'}),
         'customer': customer,
-        'employee': build_employee_doc({'id': 1, 'name': 'Driver'}),
+        'employee': {'_id': 1, 'name': 'Driver', 'active': True, 'phones': []},
         'user': build_user_doc({'id': 1, 'username': 'User'}),
         'container': build_container_doc({'id': 1, 'designation': 'Container'}),
         'delivery': build_delivery_doc({'id': 1, 'delivery_number': 'Delivery', 'delivery_date': stamp,

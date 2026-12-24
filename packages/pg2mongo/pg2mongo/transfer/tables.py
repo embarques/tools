@@ -6,6 +6,7 @@ import click
 
 from pg2mongo.cli.context import resolve_verbose, verbose_option
 from pg2mongo.table_import import import_table, parse_table_list, resolve_table_specs
+from pg2mongo.transfer.invoice_description import invoice_description_cmd
 from pg2mongo.transfer.common import (
     close_connections_safe,
     connect_postgres_and_mongo,
@@ -50,6 +51,14 @@ def tables_cmd(
     settings = resolve_settings_from_ctx(ctx, verbose=verbose)
     table_names = parse_table_list(tables)
     specs = resolve_table_specs(table_names)
+
+    if any(spec.pg_table == "invoice_description" for spec in specs):
+        if limit not in (None, 0):
+            raise click.UsageError("Invoice-description migration requires the complete extract; --limit is not supported")
+        ctx.invoke(invoice_description_cmd, input_path=None, report_path=None, dry_run=dry_run, verbose=0)
+        specs = [spec for spec in specs if spec.pg_table != "invoice_description"]
+        if not specs:
+            return
 
     pg_conn = None
     mongo_client = None

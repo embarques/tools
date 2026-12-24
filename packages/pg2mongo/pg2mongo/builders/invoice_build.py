@@ -82,17 +82,16 @@ def build_invoice_doc(row: Dict[str, Any], customer_ids: dict | None = None) -> 
     Build a Mongo invoice document from a vwinvoice_api row.
     """
     doc: Dict[str, Any] = {
-        "oldID": int(row["id"]),
         "legacyInvoiceId": int(row["id"]),
         "registration": "COMPLETED",
         "isVoid": bool(row.get("is_void", False)),
         "isArchive": bool(row.get("is_archive", False)),
-        "number": row.get("number") or "",
+        "number": str(row.get("number") or ""),
         "createdAt": to_utc(row.get("time_created")),
         "updatedAt": to_utc(row.get("time_modified")),
         "date": to_utc(row.get("invoice_date")),
         "paidRegion": row.get("paid_region") or "",
-        "paidStatus": row.get("paid_status") or "",
+        "paidStatus": str(row.get("paid_status") or "").strip().upper(),
         "branch": _ref_with_id(
             row.get("branch_id"),
             code=row.get("branch_code") or "",
@@ -117,10 +116,6 @@ def build_invoice_doc(row: Dict[str, Any], customer_ids: dict | None = None) -> 
     if driver_id:
         name = row.get("driver.name") or ""
         doc["supervisor"] = {"_id": driver_id, "name": name}
-        doc["receivedBy"] = {
-            "type": "employee", "_id": str(driver_id), "name": name,
-            "employee": {"_id": driver_id, "name": name},
-        }
 
     sender = _party_doc(row, "sender", "business", SENDER)
     if sender:
@@ -130,7 +125,12 @@ def build_invoice_doc(row: Dict[str, Any], customer_ids: dict | None = None) -> 
     if receiver:
         doc["receiver"] = receiver
 
-    doc["paidStatus"] = "CLOSED" if doc["balance"] == 0 else "OPEN"
+    if not doc["paidStatus"]:
+        doc["paidStatus"] = "CLOSED" if doc["balance"] == 0 else "OPEN"
+    # Source money must be present; explicit zero is different from a missing amount.
+    for field in ("cost", "discount", "payment", "balance"):
+        if row.get(field) is None:
+            raise ValueError(f"Invoice source {field} is missing")
     if customer_ids is not None:
         from pg2mongo.references import assign_party_ids
         assign_party_ids(doc, row, customer_ids)

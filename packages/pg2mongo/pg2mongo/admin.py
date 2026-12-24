@@ -42,7 +42,7 @@ def ensure_business_indexes(db: Database, *, drop_existing: bool = False) -> Non
         raise ValueError("Index replacement is managed by emsys-cli db migrate; --drop-existing is disabled")
     # Do not impose historical uniqueness rules (customer name/phone, pickup address,
     # userName, or closeout date) that the current application does not require.
-    for cname in (cols.CUSTOMERS, cols.INVOICES, cols.PICKUPS):
+    for cname in (cols.INVOICES,):
         db[cname].create_index([("oldID", ASCENDING)], name="idx_pg2mongo_old_id")
     for cname in (cols.ACTIVITY_LOGS, cols.INVOICE_DETAILS, cols.JOURNALS, cols.BARCODES, cols.COUNTERS):
         _create_collection_if_missing(db, cname)

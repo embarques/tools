@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pg2mongo.contract import validate_record
 from pg2mongo.references import validate_reference_batch
+from pg2mongo.employee_mapping import resolve_company, map_employee_rows
 
 from datetime import datetime
 from typing import Optional
@@ -89,6 +90,7 @@ def delivery_cmd(
         pg_conn = connect_postgres(settings, verbose=verbose)
         mongo_client = connect_mongo(settings, verbose=verbose)
 
+        company_id = resolve_company(mongo_client, settings)
         db = mongo_client[settings.mongo.db]
         coll = db[cols.DELIVERIES]
 
@@ -131,6 +133,8 @@ def delivery_cmd(
             verbose=verbose,
         )
         progress.announce()
+
+        rows = map_employee_rows(db, company_id, rows, ("employee_id", "helper1_id", "helper2_id"))
 
         # 3) Build bulk upsert operations
         ops: list[UpdateOne] = []
