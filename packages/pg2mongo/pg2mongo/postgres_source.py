@@ -88,11 +88,16 @@ def source_row(entity, row):
     return row
 
 
-def fetch_postgres_rows(settings, entity, *, include_completed=False):
+def fetch_postgres_rows(settings, entity, *, include_completed=False, customer_ids=None):
     if entity not in QUERIES:
         raise ValueError(f"Unsupported PostgreSQL migration source: {entity}")
     schema = settings.postgres.schema_name
-    query = sql.SQL(QUERIES[entity]).format(**{
+    query_text = QUERIES[entity]
+    if customer_ids is not None:
+        if entity != "customer":
+            raise ValueError("Customer dependency filters apply only to the customer source")
+        query_text = query_text.replace("ORDER BY c.id", "WHERE c.id = ANY(%s) ORDER BY c.id")
+    query = sql.SQL(query_text).format(**{
         table: sql.Identifier(schema, table) for table in TABLES
     })
     rows, previous_id, size = [], 0, 0
@@ -103,7 +108,8 @@ def fetch_postgres_rows(settings, entity, *, include_completed=False):
                 cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
                 cursor.execute("SET LOCAL statement_timeout = '60s'")
             with connection.cursor(name="migration_source") as cursor:
-                cursor.execute(query, (include_completed,) if entity == "pickup" else None)
+                params = (list(customer_ids),) if customer_ids is not None else (include_completed,) if entity == "pickup" else None
+                cursor.execute(query, params)
                 while batch := cursor.fetchmany(1000):
                     for raw in batch:
                         row = source_row(entity, raw)

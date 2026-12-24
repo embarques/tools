@@ -1,9 +1,41 @@
 # Migrate a company
 
+## Quick start — existing setup
+
+Use your existing `db.toml`, Python environment and installed Rust CLI. The company
+must already be registered; the setup commands also work after recreating its tenant
+database. First-time installation and configuration are explained below.
+
+From your current workstation, run:
+
+```bash
+cd /Users/hectorm/Workspace/tools/packages/pg2mongo
+source .venv/bin/activate
+export PATH="/usr/local/bin:$PATH"
+
+pg2mongo transfer branch
+pg2mongo transfer user
+pg2mongo prepare-admin
+
+pg2mongo transfer all \
+  --start-date 2026-11-01 \
+  --end-date "$(date +%F)"
+
+pg2mongo check-target
+```
+
+This imports November 1 through today, with progress displayed automatically.
+The full run imports only customers referenced by its invoices and pickups.
+Use `pg2mongo transfer customer` separately when you want the entire customer catalog.
+For a retry, keep the same date window and snapshot directory. For a new source
+cutoff, choose a fresh `transfer.snapshot_dir` in the same private `db.toml`.
+
+## Detailed setup
+
 Rehearse on a disposable tenant first. Freeze and back up the source and target; keep legacy sync and staff writes off until validated.
 Replace the company ID, Firebase UID/email and dates with your actual values.
 
-## 1. Install
+### 1. Install
 
 From **emsys-cli** (the separate Rust repository):
 
@@ -31,7 +63,7 @@ The Rust executable connects directly using your existing MongoDB/Firebase crede
 For an already registered company, keep its ObjectID in the existing db.toml.
 For a fresh company, use `emsys-cli --config ./db.toml tenant create --name COMPANY_NAME --db-name COMPANY_DB`.
 
-## 3. Configure db.toml once
+### 2. Configure db.toml once
 
 From **tools/packages/pg2mongo**, keep your existing `db.toml`. If you don't
 have one, copy `db.example.toml`. Use your existing PostgreSQL and MongoDB
@@ -67,7 +99,7 @@ pg2mongo test-connection
 pg2mongo init-indexes
 ```
 
-## 4. Prepare the administrator
+### 3. Prepare the administrator
 
 From the importer directory:
 
@@ -92,12 +124,12 @@ entries still block import. No role or permission remapping is performed.
 When the only unmapped employee is the prepared administrator, set
 `employee_reconciled_existing = true` in the existing `[transfer]` section.
 
-## 5. Import everything
+### 4. Import everything
 
 From the importer directory, run:
 
 ```bash
-pg2mongo transfer all --start-date 2026-11-01 --end-date 2026-11-30
+pg2mongo transfer all --start-date 2026-11-01 --end-date "$(date +%F)"
 ```
 
 Every transfer step shows progress. Validation and import have separate labels;
@@ -110,7 +142,7 @@ its live employee progress on stderr while keeping the final JSON report separat
 An already-running migration keeps its loaded code; do not restart it merely to
 change the display. The new progress appears on the next invocation.
 
-## 6. Start using the company
+### 5. Start using the company
 
 From the importer directory:
 
@@ -137,13 +169,20 @@ reconciliation reports are saved privately by the CLI.
 | 4 | Employees | PostgreSQL employees and durable identity mappings. |
 | 5 | Predefined routes | PostgreSQL pickup coverage routes (not daily routes). |
 | 6 | Invoice descriptions | PostgreSQL invoice-description shortcut catalog. |
-| 7 | Customers | One customer per PostgreSQL ID, preserving each balance and source name. |
+| 7 | Customers | Only senders/receivers referenced by the selected invoices and pickups, preserving each original balance and name. |
 | 8 | Containers | PostgreSQL containers, preserving source identities. |
 | 9 | Deliveries | PostgreSQL delivery records through the end date, including older references needed by invoices. |
 | 10 | Income statements | PostgreSQL income statements in the modification-date window; invoice-linked dependencies may also be imported. |
 | 11 | Invoices | Completed, non-void invoices in the modification-date window, their authoritative details, printed pieces and selected balanced journal entries. |
 | 12 | Pickups | All open appointments, including those outside the selected month. |
 | 13 | User activity | PostgreSQL activity within the selected calendar month. |
+
+The full run imports only customers needed by its invoices and pickups. Invoice
+customers use the exact modification-date window and invoice limit selected for
+this run; pickup customers follow the pickup scope (the complete open backlog
+by default, including appointments outside the invoice date window). Full-catalog
+customer snapshots are never reused for this scoped step. Use the standalone
+`pg2mongo transfer customer` command when you intentionally want every customer.
 
 Customer duplicates remain separate, even when names or phones match. Missing
 names are preserved as empty strings as in the old importer; blank/placeholder
@@ -160,7 +199,7 @@ Always specify dates for a one-month migration. Without dates, invoices and inco
 
 The one-month window is inclusive. Invoice and income statement filters use
 source modification dates (UTC); activity uses its own date filter. Master
-data and dependencies are not restricted to that month.
+data other than invoice customers, and necessary pickup customers, are not restricted to that month.
 
 Unsupported histories include standalone journals, void/pending invoices, loans, documents, inventory, daily routes and historical invoice activity/tracking. Review exclusions and complete any required separate imports before cutover.
 
@@ -178,7 +217,7 @@ pg2mongo transfer user
 pg2mongo transfer employee
 pg2mongo transfer predefined-route
 pg2mongo transfer invoice-description
-pg2mongo transfer customer
+pg2mongo transfer customer  # Standalone action: imports ALL customers.
 pg2mongo transfer container
 pg2mongo transfer delivery --start-date 1900-01-01 --end-date 2026-11-30
 pg2mongo transfer income-statement --start-date 2026-11-01 --end-date 2026-11-30

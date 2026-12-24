@@ -12,7 +12,8 @@ from pg2mongo.transfer.container import container_cmd, container_input
 from pg2mongo.transfer.customer import customer_cmd, customer_input
 from pg2mongo.transfer.delivery import delivery_cmd
 from pg2mongo.transfer.employee import employee_cmd, employee_input
-from pg2mongo.transfer.common import resolve_settings_from_ctx
+from pg2mongo.transfer.common import resolve_settings_from_ctx, get_date_window
+from pg2mongo.customer_scope import full_customer_scope
 from pg2mongo.clients import connect_mongo
 from pg2mongo.employee_mapping import resolve_company
 from pg2mongo.transfer.income_statement import income_statement_cmd
@@ -166,7 +167,8 @@ def all_cmd(
 
     Date-based entities (invoice, income-statement) use the same
     start/end date window as individual transfer commands. Prior deliveries through the
-    cutoff are included for dependencies. Master data is complete; PostgreSQL
+    cutoff are included for dependencies. Customers are limited to the selected
+    invoice and pickup parties; other master data is complete. PostgreSQL
     checkpoints are captured automatically. Pickups use the complete open backlog
     unless explicitly scoped.
     Users are insert-only (existing Mongo users are not updated or deleted).
@@ -174,6 +176,9 @@ def all_cmd(
     """
     verbose = resolve_verbose(ctx, verbose)
     failed: list[str] = []
+    invoice_window = None
+    if limit < 0:
+        raise click.UsageError("--limit must be nonnegative")
     if any(name == "invoice" for name, _ in TRANSFER_STEPS):
         warn_invoice_scope()
     if start_date and not end_date:
@@ -187,18 +192,26 @@ def all_cmd(
             click.echo(f"Preparing migration sources for {settings.mongo.db}")
             with connect_mongo(settings, verbose=verbose) as client:
                 company_id = resolve_company(client, settings)
+                if any(name == "customer" for name, _ in TRANSFER_STEPS) and any(name == "invoice" for name, _ in TRANSFER_STEPS):
+                    invoice_window = get_date_window(client[settings.mongo.db]["invoices"], start_date, end_date, verbose)
             if any(name == "predefined-route" for name, _ in TRANSFER_STEPS):
                 route_input_path = str(predefined_route_input(settings, route_input_path))
             if any(name == "employee" for name, _ in TRANSFER_STEPS):
                 employee_input_path = str(employee_input(settings, employee_input_path, dry_run))
             if any(name == "invoice-description" for name, _ in TRANSFER_STEPS):
                 invoice_description_input_path = str(invoice_description_input(settings, invoice_description_input_path))
-            if any(name == "customer" for name, _ in TRANSFER_STEPS):
-                customer_input_path = str(customer_input(settings, customer_input_path))
-            if any(name == "container" for name, _ in TRANSFER_STEPS):
-                container_input_path = str(container_input(settings, container_input_path))
             if any(name == "pickup" for name, _ in TRANSFER_STEPS):
                 pickup_input_path = str(pickup_input(settings, pickup_input_path, include_completed=include_completed_pickups))
+            if any(name == "customer" for name, _ in TRANSFER_STEPS):
+                required, selection = full_customer_scope(settings, invoice_window, pickup_input_path,
+                    invoice_limit=limit, include_completed=include_completed_pickups,
+                    pickup_start=pickup_start_date, pickup_end=pickup_end_date)
+                click.echo(f"Customer dependencies: {len(required):,} unique; "
+                           f"{selection['invoiceCustomers']:,} from invoices, {selection['pickupCustomers']:,} from pickups")
+                customer_input_path = str(customer_input(settings, customer_input_path,
+                                                        required_ids=required, selection=selection))
+            if any(name == "container" for name, _ in TRANSFER_STEPS):
+                container_input_path = str(container_input(settings, container_input_path))
             if any(name == "user-activity" for name, _ in TRANSFER_STEPS):
                 activity_input_path = str(activity_input(settings, activity_input_path,
                     start_date=None if activity_input_path else start_date,
@@ -216,7 +229,7 @@ def all_cmd(
             f"  Date window: start={start_date or '(auto)'} end={end_date or '(today)'}",
             fg="cyan",
         )
-    click.echo("  Master data: complete; deliveries: through cutoff; pickups: open backlog unless explicitly scoped")
+    click.echo("  Customers: invoice/pickup dependencies; other master data: complete; deliveries: through cutoff; pickups: open backlog unless explicitly scoped")
     if dry_run:
         click.secho("  Mode: dry-run (dependent records must already exist in the target)", fg="yellow")
     if limit:
@@ -256,6 +269,8 @@ def all_cmd(
             kwargs.update(input_path=container_input_path, report_path=container_report)
         elif entity == "invoice":
             kwargs.update(report_path=invoice_report)
+            if invoice_window is not None:
+                kwargs["resolved_window"] = invoice_window
         elif entity == "pickup":
             kwargs.update(input_path=pickup_input_path, report_path=pickup_report,
                           include_completed=include_completed_pickups,
