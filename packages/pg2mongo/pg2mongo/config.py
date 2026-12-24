@@ -5,7 +5,7 @@ from typing import Optional
 
 import click
 import tomllib
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from pg2mongo.mongo_uri import build_mongo_uri
 
@@ -55,20 +55,39 @@ class MongoConfig(BaseModel):
     db: str
     username: str = ""
     password: str = ""
+    company_id: str = ""
+    registry_db: str = "clientdb"
 
     def build_uri(self) -> str:
         """Return connection URI, injecting creds only when absent from *uri*."""
         return build_mongo_uri(self.uri, self.username, self.password)
 
 
+class APIConfig(BaseModel):
+    base_url: str = ""
+
+
 class TransferConfig(BaseModel):
     upsert_key: str = "oldID"
+    user_activity_extract: str = ""
+    predefined_route_extract: str = ""
+    pickup_extract: str = ""
+    pickup_actor_uid: str = ""
+    container_extract: str = ""
+    customer_extract: str = ""
+    employee_extract: str = ""
+    employee_actor_uid: str = ""
+    employee_cli: str = ""
+    employee_reconciled_existing: bool = False
+    invoice_description_extract: str = ""
+    invoice_description_exclusions: dict[int, str] = Field(default_factory=dict)
 
 
 class Settings(BaseModel):
     postgres: PostgresConfig
     mongo: MongoConfig
-    transfer: TransferConfig = TransferConfig()
+    transfer: TransferConfig = Field(default_factory=TransferConfig)
+    api: APIConfig = Field(default_factory=APIConfig)
 
 
 def load_settings(config_path: Optional[str]) -> Settings:
@@ -91,4 +110,4 @@ def load_settings(config_path: Optional[str]) -> Settings:
     mongo = MongoConfig(**mongo_data)
     transfer = TransferConfig(**transfer_data)
 
-    return Settings(postgres=pg, mongo=mongo, transfer=transfer)
+    return Settings(postgres=pg, mongo=mongo, transfer=transfer, api=APIConfig(**data.get("api", {})))

@@ -3,28 +3,13 @@ from bson import ObjectId
 from pg2mongo import collections as cols
 
 
-def customer_ids_for_rows(db, rows, *, session=None):
-    ids = sorted({int(row[f'{prefix}.id']) for row in rows for prefix in ('sender', 'receiver')
-                  if row.get(f'{prefix}.id')})
-    if not ids:
-        return {}
-    found = {}
-    for item in db[cols.CUSTOMERS].find(
-        {'$or': [{'legacyCustomerId': {'$in': ids}}, {'oldID': {'$in': ids}}]},
-        {'_id': 1, 'legacyCustomerId': 1, 'oldID': 1}, session=session,
-    ):
-        if not isinstance(item['_id'], ObjectId):
-            raise ValueError('Customer target _id must be a Mongo ObjectID')
-        for key in ('legacyCustomerId', 'oldID'):
-            source_id = item.get(key)
-            if source_id in ids:
-                if source_id in found and found[source_id] != item['_id']:
-                    raise ValueError(f'Ambiguous customer mapping for legacy ID {source_id}')
-                found[source_id] = item['_id']
-    missing = set(ids) - found.keys()
-    if missing:
-        raise ValueError(f'Import customers first; unresolved customer IDs: {sorted(missing)}')
-    return found
+from pg2mongo.customer_mapping import resolve_customer_ids
+
+
+def customer_ids_for_rows(db, rows, *, company_id=None, session=None):
+    ids = {int(row[f'{prefix}.id']) for row in rows for prefix in ('sender', 'receiver')
+           if row.get(f'{prefix}.id')}
+    return resolve_customer_ids(db, ids, company_id=company_id, session=session)
 
 
 def assign_party_ids(doc, row, customer_ids):
@@ -44,7 +29,7 @@ def assign_party_ids(doc, row, customer_ids):
 
 # Storage paths and tenant-local target collections. Distinct DTO id tags matter.
 REFERENCE_FIELDS = {
-    'customer': [('branch._id', cols.BRANCHES)],
+    'customer': [('createdBy._id', cols.USERS), ('updatedBy._id', cols.USERS)],
     'employee': [('branch._id', cols.BRANCHES)],
     'user': [('branch._id', cols.BRANCHES)],
     'delivery': [('container._id', cols.CONTAINERS), ('employees.id', cols.EMPLOYEES)],
@@ -52,9 +37,9 @@ REFERENCE_FIELDS = {
                          ('delivery._id', cols.DELIVERIES)],
     'invoice': [('branch._id', cols.BRANCHES), ('sender._id', cols.CUSTOMERS),
                 ('receiver._id', cols.CUSTOMERS), ('container._id', cols.CONTAINERS),
-                ('supervisor._id', cols.EMPLOYEES)],
+                ('supervisor._id', cols.EMPLOYEES), ('createdBy._id', cols.USERS), ('updatedBy._id', cols.USERS)],
     'pickup': [('branch._id', cols.BRANCHES), ('sender._id', cols.CUSTOMERS),
-               ('receivers._id', cols.CUSTOMERS)],
+               ('receivers._id', cols.CUSTOMERS), ('createdBy._id', cols.USERS)],
     'barcode': [('container._id', cols.CONTAINERS), ('delivery._id', cols.DELIVERIES),
                 ('status._id', cols.BARCODE_STATUSES)],
     'journal': [('branch._id', cols.BRANCHES), ('incomeStatement._id', cols.INCOME_STATEMENTS),

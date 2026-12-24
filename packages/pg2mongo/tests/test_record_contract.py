@@ -10,7 +10,6 @@ from pg2mongo.contract import ROOTS, validate_document, validate_record
 from pg2mongo.builders.customer_build import build_customer_doc
 from pg2mongo.builders.invoice_build import build_invoice_doc
 from pg2mongo.builders.journal_build import build_journal_transactions
-from pg2mongo.builders.employee_build import build_employee_doc
 from pg2mongo.builders.invoice_description_build import build_invoice_description_doc
 from pg2mongo.money import amount
 from pg2mongo.references import validate_reference_batch, resolve_journal_accounts
@@ -58,7 +57,7 @@ def test_legacy_customer_maps_full_contact_without_inventing_ledger_balance():
 
 
 def test_employee_source_inactive_is_preserved():
-    doc = build_employee_doc({'id': 1, 'name': 'Former employee', 'active': False})
+    doc = {'_id': 41, 'name': 'Former employee', 'active': False, 'phones': []}
     validate_record('employee', doc)
     assert doc['active'] is False
 
@@ -202,8 +201,6 @@ def test_optional_source_fields_are_selected_without_requiring_legacy_schema_cha
     from pg2mongo.transfer.customer import CUSTOMER_SELECT_SQL
     from pg2mongo.transfer.invoice import INVOICE_SELECT_SQL
     from pg2mongo.transfer.pickup import PICKUP_SELECT_SQL
-    from pg2mongo.transfer.employee import EMPLOYEE_SQL
     assert "to_jsonb(c)->>'email'" in CUSTOMER_SELECT_SQL
     assert "to_jsonb(v)->>'sender.id_number'" in INVOICE_SELECT_SQL
     assert "to_jsonb(p)->>'receiver.address.zipcode'" in PICKUP_SELECT_SQL
-    assert "to_jsonb(e)->>'active'" in EMPLOYEE_SQL

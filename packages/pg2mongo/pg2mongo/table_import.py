@@ -141,6 +141,8 @@ def import_table(
     verbose: bool | int = False,
 ) -> dict[str, int]:
     """Import one Postgres table into its Mongo collection."""
+    if spec.pg_table == "invoice_description":
+        raise click.ClickException("Use transfer invoice-description; direct Mongo catalog upserts are disabled")
     rows = fetch_rows(pg_conn, spec.sql)
     total_rows = len(rows)
     if limit is not None:

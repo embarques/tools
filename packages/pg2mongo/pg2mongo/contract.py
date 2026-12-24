@@ -78,7 +78,7 @@ def _validate(type_name, value, path, *, top=False):
         if not isinstance(value, dict):
             raise ValueError(f'{path}: expected document')
         for key, entry in value.items():
-            if top and key == 'oldID':  # retained only as importer resume metadata
+            if top and key == 'oldID' and path not in ('customer', 'pickup'):  # retained only as importer resume metadata
                 _validate('uint32', entry, f'{path}.{key}')
                 continue
             if key not in schema:
@@ -202,7 +202,7 @@ def refresh(root):
             file = root / 'internal' / module / name
             if file.exists():
                 sources[str(file.relative_to(root))] = hashlib.sha256(file.read_bytes()).hexdigest()
-    for name in ('internal/database/collections.go', 'internal/invoice/legacy_sync.go',
+    for name in ('internal/database/collections.go', 'internal/invoice/legacy_sync.go', 'internal/pickup/legacy_sync.go',
                  'internal/chart_account/model.go', 'internal/journal/posting_engine.go',
                  'internal/invoice/payment_summary.go', 'internal/journal/clearance.go'):
         file = root / name

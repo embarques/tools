@@ -64,14 +64,15 @@ also cover uncommitted contents in those files at audit time.
 
 | Import output | Current storage mapping |
 | --- | --- |
-| Customers | `addresses` array with a stable embedded address ObjectID, primary/active flags, apartment and secondary street; `legacyCustomerId`; numeric BSON branch `_id`. |
+| Customers | Complete frozen extract; normalized-phone/name duplicate groups, canonical `legacyCustomerId`, tenant alias mapping, embedded source addresses, account balance and user audit references. No branch or customer `oldID` imported. |
 | Branches | Shared branch storage shape, existing phone arrays, secondary street preserved. |
 | Employees | Numeric branch `_id`; preserve street/country from the existing source query. |
 | Users | Canonical display `name`, numeric branch `_id`, source email and active status; preserve API-managed Firebase UID and role when the source does not supply them. |
-| Containers | Existing numeric IDs, UTC dates, and canonical BSON fields; customs document defaults match API defaults. |
+| Containers | Preserve numeric IDs after full-extract designation collision review; canonical bookingNumber/transportCompany and synchronized seal fields, UTC business dates, monotonic sequence seeds, API tenant migration after dependent imports. |
+| Employees | Frozen Tenares extract via Go operations CLI; API-allocated IDs, separate durable mapping, existing Portal edits preserved. |
 | Deliveries | `employees` array of unique EmployeeDTOs. This DTO intentionally uses BSON `id`; the container reference uses `_id`. Removed old employee/helper fields during resync. |
-| Pickups | `receivers` array of CustomerParty snapshots, resolved customer ObjectIDs, singular transaction addresses, `legacyPickupId`. Removed obsolete employee/sector/receiver fields during resync. |
-| Invoices | `receivedBy` snapshot, completed registration, canonical branch/container references, resolved sender/receiver ObjectIDs, `legacyInvoiceId`. Removed obsolete employee/user/driver/detail fields during resync. |
+| Pickups | `receivers` array of CustomerParty snapshots, resolved customer ObjectIDs, singular transaction addresses, `legacyPickupId`. Verbatim purpose and single comment blob, archival sector/driver snapshots (BSON id), stable numeric pickup ID, closed/route metadata preserved. |
+| Invoices | `receivedBy` snapshot, completed registration, canonical branch/container references, resolved merged customer ObjectIDs, `legacyInvoiceId`, supervisor/digitizer and branch reference review. No new redundant receivedBy; private frozen scope/identity manifest. |
 | Invoice details | ObjectID parent and detail references using BSON `_id`, `legacyDetailId`, numeric quantities; preserve existing detail identities across imports. |
 | Barcodes | Canonical nested status/container/delivery `_id`, separate ObjectID `barcodeId`; write the global `barcodes` collection and embedded detail snapshots in the invoice transaction, preserving existing barcode identities. |
 | Journals | Group source lines by transaction; require positive balanced cent totals; canonical `transactionId`, account/payment/statement `_id`, `createdBy`, source provenance and invoice/customer ObjectIDs. Use API-compatible `legacy-api` / `journal-transaction:<id>` identity. |

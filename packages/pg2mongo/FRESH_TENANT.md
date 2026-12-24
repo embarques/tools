@@ -7,11 +7,11 @@ window before opening the new application. Keep the source backup intact.
 
 ## Scope and current blockers
 
-`transfer all` imports branches, employees, users, customers, containers, income
+`transfer all` imports predefined routes, invoice descriptions, branches, employees, users, customers, containers, income
 statements, completed non-void invoices with details/barcodes and selected linked
-journals, pickups, and deliveries. It is **not a complete accounting migration**:
+journals, pickups, deliveries, and User Activity. It is **not a complete accounting migration**:
 standalone journals, other transaction types, account 19, voided invoices, pending
-registrations, loans, bank clearing evidence, inventory, and newer route records
+registrations, loans, bank clearing evidence, inventory, and daily route records
 are not imported. Legacy account IDs are not automatically translated into a
 new chart. A same-number account is not proof of accounting equivalence.
 
@@ -38,7 +38,7 @@ python -m pytest -q tests
 pg2mongo check-models
 ```
 
-The API checkout is required for the explicit model audit, not runtime transfers.
+The API checkout is required for the explicit model audit. Employee transfers also require the Go API operations binary.
 Set `EMSYS_API_PATH` if it is outside the default sibling location. Do not refresh
 the bundled contract to silence drift without inspecting mappings and tests.
 
@@ -60,8 +60,7 @@ barcode statuses, employee catalogs and report definitions. `pg2mongo init-db`
 alone does not provision these or register the company.
 
 Configure the importer's explicit TOML file with the copied PostgreSQL source and
-this exact Mongo target. The importer does not use `X-Company-ID`; its configured
-Mongo database is its entire write scope.
+this exact Mongo target. The company ID and registry must resolve to the configured tenant database; API-backed catalog imports send it as `X-Company-ID`. Follow [employee migration](EMPLOYEE_MIGRATION.md) for the frozen extract, catalogs, audit actor and Go API operations binary.
 
 ```sh
 pg2mongo -c <staging-config> check-target --setup-only
@@ -75,14 +74,22 @@ disabled; do not drop application indexes to get an import through.
 
 ## 3. Import the complete agreed historical window
 
-Choose the earliest source date, including customers/containers that predate the
-first invoice. `2022-01-01` is only the tool's historical default, not proof of
-complete Tenares coverage. Old referenced customers outside that window must be
-imported first. Specify an end date representing the frozen source cutoff.
+Choose the earliest source date for transaction history. `2022-01-01` is only the tool's historical default, not proof of
+complete Tenares coverage. All customers and containers are imported from complete frozen extracts, independently of that window. Specify an end date representing the frozen source cutoff.
 
 ```sh
 pg2mongo -c <staging-config> audit-source
-pg2mongo -c <staging-config> transfer all --start-date <earliest-source-date> --end-date <cutoff-date> -v
+pg2mongo -c <staging-config> transfer branch
+# Prepare the existing tenant audit user and employee catalogs before this preview.
+# Configure predefined route, invoice-description, customer, container, pickup and user activity frozen extracts before transfer all.
+pg2mongo -c <staging-config> transfer predefined-route --dry-run
+pg2mongo -c <staging-config> transfer invoice-description --dry-run
+pg2mongo -c <staging-config> transfer employee --dry-run
+pg2mongo -c <staging-config> transfer user
+pg2mongo -c <staging-config> transfer customer --dry-run
+pg2mongo -c <staging-config> transfer container --dry-run
+# Review the customer and container reports before applying.
+pg2mongo -c <staging-config> transfer all --approve-invoice-scope --start-date <earliest-source-date> --end-date <cutoff-date> -v
 ```
 
 The batch now stops at the first failing dependency. Earlier entities and records can already
@@ -90,13 +97,12 @@ have committed; rerun the explicit window after correcting the cause. Automatic
 max-timestamp resume cannot prove completion after unordered bulk-write failures. Each invoice
 and its details/barcodes/journals commit together. A full `all` dry run cannot
 resolve customers that it only simulates; seed prerequisites into staging before
-dry-running dependent invoice/pickup commands. A limit per entity can also omit
-required customers. Neither a dry run nor a small limit proves completeness.
+dry-running dependent invoice/pickup commands. A limit on other entities can also omit required dependencies. Neither a dry run nor a small limit proves completeness.
 
 Do not import over an application accepting writes. Journals with application
 lifecycle activity are rejected, rolling back their parent invoice transaction. Numeric source user IDs can
-overlap newly created application users. Complete the legacy user import before
-creating the initial administrator. Legacy user import is insert-only: repeated runs leave existing user profiles,
+overlap newly created application users. Prepare the required audit user before employee import, selecting a distinct, reviewed ID;
+reconcile numeric user ID collisions before the legacy user import. Create/link the final administrator as described below. Legacy user import is insert-only: repeated runs leave existing user profiles,
 Firebase UID, roles, schedules and employee links unchanged.
 
 Journal source identity is `pg2mongo` / `journal-transaction:<numeric-id>`.

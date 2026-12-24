@@ -36,7 +36,9 @@ def test_invoice_repeat_and_rollback_with_real_transactions(target, monkeypatch)
     sender = ObjectId()
     db.customers.insert_one({'_id': sender, 'legacyCustomerId': 7})
     db.branches.insert_one({'_id': 1})
-    db.employees.insert_one({'_id': 5})
+    db.employees.insert_one({'_id': 42})
+    company = str(ObjectId())
+    db.legacy_employee_id_mappings.insert_one({'_id': {'companyId': company, 'sourceSystem': 'tenares', 'legacyEmployeeId': 5}, 'emsysEmployeeId': 42})
     db.barcode_statuses.insert_one({'_id': 1, 'name': 'ALM-NY'})
     db.accounts.insert_many([{'_id': 1, 'name': 'CASH ON HAND', 'type': 'ASSET'},
                                    {'_id': 2, 'name': 'ACCOUNTS RECEIVABLE', 'type': 'ASSET'}])
@@ -53,9 +55,11 @@ def test_invoice_repeat_and_rollback_with_real_transactions(target, monkeypatch)
     journals = build_journal_transactions([dict(common, id=1, account_chart_id=1, debit=10),
                                           dict(common, id=2, account_chart_id=2, credit=10)])
     def process(source):
-        _process_single_invoice(None, client, db.name, db.invoices, source, False, False, MagicMock(), {10: journals})
+        _process_single_invoice(None, client, db.name, db.invoices, source, False, False, MagicMock(), {10: journals}, company)
     process(row)
     invoice = db.invoices.find_one({})
+    assert invoice['supervisor']['_id'] == invoice['receivedBy']['employee']['_id'] == 42
+    assert invoice['receivedBy']['_id'] == '42'
     before = db.invoice_details.find_one({})
     barcode = db.barcodes.find_one({})
     process(row)

@@ -2,24 +2,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from pg2mongo.builders.contacts import primary_phone_number
-
-
 def customer_match_filter(doc: dict[str, Any]) -> dict[str, Any]:
-    """Mongo filter to find a customer without storing Postgres ``oldID``."""
-    filt: dict[str, Any] = {
-        "name": doc.get("name") or "",
-        "customerType": doc.get("customerType"),
-    }
-    id_number = (doc.get("IDNumber") or "").strip()
-    if id_number:
-        filt["IDNumber"] = id_number
-        return filt
-
-    phone = primary_phone_number(doc.get("phones") or [])
-    if phone:
-        filt["phones.number"] = phone
-    return filt
+    """Canonical lookup only; use customer_mapping for merged legacy aliases."""
+    return {"legacyCustomerId": doc["legacyCustomerId"]}
 
 
 def pickup_match_filter(doc: dict[str, Any]) -> dict[str, Any]:

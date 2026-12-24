@@ -18,10 +18,12 @@ clean, incremental, and developer-friendly way.
 | `transfer customer` | `vwcustomer_api` | `customers` |
 | `transfer container` | `container` | `containers` |
 | `transfer delivery` | `vwdelivery_api` | `deliveries` |
-| `transfer employee` | `employee` | `employees` |
+| `transfer employee` | Frozen Tenares employee list JSON | `employees`, `legacy_employee_id_mappings` |
 | `transfer income-statement` | `income_statement` | `income_statements` |
 | `transfer invoice` | `vwinvoice_api` + `vwinvoice_details_api` + journals | `invoices`, `invoice_details`, `journals` |
-| `transfer pickup` | `vwpickup_api` | `pickups` |
+| `transfer user-activity` | Frozen Tenares user_activities batches via EMSYS operations CLI | `activity_log` |
+| `transfer predefined-route` | Frozen Tenares pickup-route catalog via EMSYS API | `predefined_routes` |
+| `transfer pickup` | Frozen Tenares pickup list extract | `pickups` |
 | `transfer user` | `auth_user` + `user_profile` | `users` |
 
 ## Collection naming
@@ -225,34 +227,36 @@ If `db.toml` is in the current directory (or pg2mongo project root), `-c` is opt
 
 Run every entity in dependency order:
 
-**branch → employee → user → customer → container → income-statement → invoice → pickup → delivery**
+**predefined-route → invoice-description → branch → employee → user → customer → container → delivery → income-statement → invoice → pickup → user-activity**
+
+Configure and preview the [Tenares employee migration](EMPLOYEE_MIGRATION.md) first. The full import requires a frozen employee extract, the target company ID, a prepared audit user, and the API operations CLI.
 
 #### Examples
 
 ```bash
 # Full backfill from a start date through today
-pg2mongo transfer all --start-date 2022-01-01
+pg2mongo transfer all --approve-invoice-scope --start-date 2022-01-01
 
 # Start date only → end defaults to today
-pg2mongo transfer all --start-date 2026-01-01
+pg2mongo transfer all --approve-invoice-scope --start-date 2026-01-01
 
 # Explicit date range
-pg2mongo transfer all --start-date 2026-01-01 --end-date 2026-05-30
+pg2mongo transfer all --approve-invoice-scope --start-date 2026-01-01 --end-date 2026-05-30
 
 # Incremental (no dates → date-based entities resume from Mongo updatedAt)
-pg2mongo transfer all
+pg2mongo transfer all --approve-invoice-scope
 
 # Dry-run first (recommended before a large backfill)
 pg2mongo transfer all --start-date 2026-01-01 --limit 50 --dry-run
 
 # Verbose output (per-record progress; useful for invoice)
-pg2mongo transfer all --start-date 2026-01-01 -v
+pg2mongo transfer all --approve-invoice-scope --start-date 2026-01-01 -v
 
 # Global verbose also works (must appear before subcommands)
-pg2mongo -v transfer all --start-date 2026-01-01
+pg2mongo -v transfer all --approve-invoice-scope --start-date 2026-01-01
 
 # From another directory — pass config explicitly
-pg2mongo -c packages/pg2mongo/db.toml transfer all --start-date 2026-01-01
+pg2mongo -c packages/pg2mongo/db.toml transfer all --approve-invoice-scope --start-date 2026-01-01
 ```
 
 #### First-time full import
@@ -261,15 +265,22 @@ pg2mongo -c packages/pg2mongo/db.toml transfer all --start-date 2026-01-01
 source .venv/bin/activate
 pg2mongo test-connection
 pg2mongo init-indexes
-pg2mongo transfer all --start-date 2022-01-01 -v
+pg2mongo transfer all --approve-invoice-scope --start-date 2022-01-01 -v
 ```
 
 #### Behavior by entity
 
 | Entity type | Behavior in `transfer all` |
 |-------------|---------------------------|
-| branch, employee, user | Full sync (no date filter) |
-| customer, container, invoice, pickup | Uses `--start-date` / `--end-date` (same as individual commands) |
+| branch, user | Full sync (no date filter) |
+| employee | Complete frozen Tenares extract; API-owned employee IDs (no date or limit filter) |
+| predefined-route | Complete nine-route frozen Tenares catalog; preserve IDs and existing ZIP additions (no date or limit filter) |
+| invoice-description | Complete frozen Tenares merchandise catalog; API preserve-ID upserts (no date or limit filter) |
+| customer | Complete frozen Tenares customer extract; duplicate review and durable legacy aliases (no date or limit filter) |
+| container | Complete frozen Tenares container extract; ID and sequence review (no date or limit filter) |
+| pickup | Frozen open backlog (optional completed history and independent pickup dates) |
+| user-activity | Frozen ordered activity export; API-owned import after users |
+| invoice, income-statement | Uses `--start-date` / `--end-date` (same as individual commands) |
 | delivery | Maps date range to `--start-year` / `--end-year` |
 
 If an entity fails, the batch stops immediately and exits nonzero; dependent entities do not run. Each entity header shows step position (e.g. `Transfer: invoice (6/8)`); invoice shows a total count and progress bar.
@@ -278,19 +289,19 @@ If an entity fails, the batch stops immediately and exits nonzero; dependent ent
 
 | Option | Applies to | Meaning |
 |--------|-----------|---------|
-| `--start-date` | customer, invoice, pickup, container, **all** | Start date (`YYYY-MM-DD` or `MM-DD-YYYY`) |
-| `--end-date` | customer, invoice, pickup, container, **all** | End date; defaults to today 23:59:59 UTC |
+| `--start-date` | invoice, income-statement, **all** | Start date (`YYYY-MM-DD` or `MM-DD-YYYY`) |
+| `--end-date` | invoice, income-statement, **all** | End date; defaults to today 23:59:59 UTC |
 | `--start-year` | delivery | Start year (default: 2022) |
 | `--end-year` | delivery | End year (default: current year) |
 | `--dry-run` | all | Preview actions without writing to Mongo |
-| `--limit N` | all | Limit records **per entity** (`0` = no limit) |
+| `--limit N` | all | Limit records per date-based/testable entity (`0` = no limit); complete extracts are never limited |
 | `-v / --verbose` | **all**, global | Per-record progress and debug output |
 
 ---
 
 ## 6. Date window logic
 
-For entities that use `--start-date` (customer, invoice, pickup, container):
+For entities that use `--start-date` (invoice, income-statement):
 
 1. If `--start-date` is provided → use it
 2. Else → read the latest `updatedAt` from the Mongo collection
@@ -312,10 +323,10 @@ See [section 5](#transfer-all) for the full reference. Quick examples:
 
 ```bash
 # Backfill everything from 2022
-pg2mongo transfer all --start-date 2022-01-01
+pg2mongo transfer all --approve-invoice-scope --start-date 2022-01-01
 
 # Daily incremental sync
-pg2mongo transfer all
+pg2mongo transfer all --approve-invoice-scope
 
 # Safe preview before a large run
 pg2mongo transfer all --start-date 2026-01-01 --limit 50 --dry-run -v
@@ -323,56 +334,66 @@ pg2mongo transfer all --start-date 2026-01-01 --limit 50 --dry-run -v
 
 ### Customers
 
+See [Customer migration](CUSTOMER_MIGRATION.md). Import users first, then review
+the complete frozen Tenares customers extract. Customer imports do not use dates
+or limits, including when called by `transfer all`.
+
 ```bash
-# Initial backfill
-pg2mongo -c db.toml transfer customer --start-date 2022-01-01
-
-# Dry-run first
-pg2mongo -c db.toml transfer customer --start-date 2022-01-01 --limit 50 --dry-run
-
-# Incremental (resume from last updatedAt)
-pg2mongo -c db.toml transfer customer
+pg2mongo -c db.toml transfer user
+pg2mongo -c db.toml transfer customer --input /restricted/customers.json --dry-run
+pg2mongo -c db.toml transfer customer --input /restricted/customers.json
 ```
 
 ### Invoices
 
-Invoices are synced inside a **MongoDB transaction** per invoice (header + line items + barcodes + **journal entries**).
-
-Before processing, a `COUNT` query reports how many invoices match the date window (e.g. `Invoices: 150 of 7,280 record(s) to process`). During the run you get a progress bar with position, percent, and ETA; with `-v`, each line is prefixed with `[current/total] (pct%)`.
-
-Journal entries are loaded from `vwgeneral_journal` (grouped by `invoice_id`) using the same invoice date window (`inv.time_modified`), filtered by `transaction_type_id IN (2,3,4,8)` and `account_chart_id != 19`, then grouped by transaction into balanced debit/credit documents and upserted by the importer identity (`sourceSystem=pg2mongo`, `sourceId`) inside the invoice transaction. An unbalanced transaction aborts the import.
-
-Full **income statement** rows are upserted from Postgres `income_statement` into `income_statements` (numeric `_id` = Postgres `id`) before invoices run, including any statements referenced by journals. Run `pg2mongo transfer income-statement` separately for a date-window backfill.
+See [Invoice migration](INVOICE_MIGRATION.md). Review the frozen source snapshot
+and private identity/financial manifest before approving the historical scope.
+Invoice, detail, piece catalog and selected journal writes are atomic per invoice;
+catalog row IDs are independent of embedded legacy IDs.
 
 ```bash
-pg2mongo -c db.toml transfer invoice --start-date 2022-01-01
-pg2mongo -c db.toml transfer invoice --start-date 2022-01-01 --limit 10 --dry-run
-pg2mongo -c db.toml transfer invoice --start-date 2026-01-01 -v
+pg2mongo -c db.toml transfer invoice --start-date 2022-01-01 --dry-run
+pg2mongo -c db.toml transfer invoice --start-date 2022-01-01 --approve-scope
 ```
+
+Full transfers require `--approve-invoice-scope`. Comments, complete payment
+history, documents, tracking and activity are separate migration resources.
 
 ### Pickups
 
-Pickups assign a numeric `_id` from the `pickup_id` counter.
+See [Pickup migration](PICKUP_MIGRATION.md). Configure the complete frozen
+open backlog; completed history is optional. The pickup calendar window is
+independent of the invoice modification window.
 
 ```bash
-pg2mongo -c db.toml transfer pickup --start-date 2022-01-01
-pg2mongo -c db.toml transfer pickup --start-date 2022-01-01 --limit 20 --dry-run
+pg2mongo -c db.toml transfer pickup --dry-run
 pg2mongo -c db.toml transfer pickup
+pg2mongo -c db.toml transfer pickup --include-completed --start-date 2022-01-01 --dry-run
 ```
 
 ### Containers
 
+See [Container migration](CONTAINER_MIGRATION.md). Import the entire frozen
+source extract; date filters apply only to dependent transaction history.
+
 ```bash
-pg2mongo -c db.toml transfer container --start-date 2022-01-01
-pg2mongo -c db.toml transfer container --start-date 2022-01-01 --limit 20 --dry-run
-pg2mongo -c db.toml transfer container
+pg2mongo -c db.toml transfer container --input /restricted/containers.json --dry-run
+pg2mongo -c db.toml transfer container --input /restricted/containers.json
 ```
+
+The full, unlimited `transfer all` runs the EMSYS tenant migration after
+dependent imports finish. For standalone or limited imports, run
+`emsys-cli db migrate --company <companyObjectID>` after all dependent data
+has been imported.
 
 ### Employees, users, branches (full sync)
 
+Follow [Employee migration](EMPLOYEE_MIGRATION.md) to prepare the frozen extract,
+active catalogs, audit user, and Go operations CLI before running employee imports.
+
 ```bash
 pg2mongo -c db.toml transfer employee
-pg2mongo -c db.toml transfer employee --limit 50 --dry-run
+pg2mongo -c db.toml transfer employee --dry-run
 
 pg2mongo -c db.toml transfer user
 pg2mongo -c db.toml transfer user --limit 25 --dry-run
@@ -419,10 +440,10 @@ source .venv/bin/activate
 pg2mongo test-connection
 
 # 2. One-shot incremental sync of everything
-pg2mongo transfer all
+pg2mongo transfer all --approve-invoice-scope
 
 # Or with verbose output
-pg2mongo transfer all -v
+pg2mongo transfer all --approve-invoice-scope -v
 
 # Or run entities individually:
 pg2mongo transfer branch
@@ -430,7 +451,7 @@ pg2mongo transfer employee
 pg2mongo transfer user
 pg2mongo transfer customer
 pg2mongo transfer container
-pg2mongo transfer invoice
+pg2mongo transfer invoice --approve-scope
 pg2mongo transfer pickup
 pg2mongo transfer delivery
 ```
@@ -438,7 +459,7 @@ pg2mongo transfer delivery
 For a scheduled backfill of a specific date range:
 
 ```bash
-pg2mongo transfer all --start-date 2026-01-01 --end-date 2026-05-30
+pg2mongo transfer all --approve-invoice-scope --start-date 2026-01-01 --end-date 2026-05-30
 ```
 
 ---
@@ -512,8 +533,8 @@ diff and update mappings/tests before refreshing the contract with
 The bundled `api_contract.json` records the reviewed API revision and exact source
 hashes, including local changes to those files.
 
-Transfers run directly from Postgres to MongoDB using the bundled, reviewed
-contract; they do not require the API checkout or an API server at runtime.
+Except for employees and invoice descriptions, transfers run directly from Postgres to MongoDB using the bundled, reviewed
+contract. Employee imports require the Go API operations binary; its API service owns all employee writes.
 Every active document builder checks BSON names, nested types, numeric ranges,
 ObjectIDs, and date/array shapes against that contract. This is storage validation;
 it does not replace all API service rules or a staging database import.
@@ -528,10 +549,14 @@ See [the model audit](MODEL_AUDIT.md) for changed mappings and rollout limitatio
 
 ## Lookup table imports
 
-The `transfer tables` command remains available for cities and invoice descriptions.
+The `transfer tables` command remains available for cities. Its invoice-description
+option now delegates to the API-based catalog import; no direct Mongo catalog writes.
+Follow [Invoice description migration](INVOICE_DESCRIPTION_MIGRATION.md) for the frozen extract, API URL and bearer token.
 
 ```sh
-pg2mongo transfer tables --tables city,invoice_description --dry-run
+pg2mongo transfer tables --tables city --dry-run
+pg2mongo transfer invoice-description --dry-run
+pg2mongo transfer invoice-description
 ```
 
 Legacy users are inserted only when missing; existing users and their Firebase identity, role, profile and schedule remain unchanged.
@@ -548,3 +573,26 @@ are not queued as new deferred receipts or replayed as payments.
 
 For ordered company onboarding and a year-range import, follow
 [Database migration](DATABASE_MIGRATION.md).
+
+## User Activity
+
+See [User Activity migration](USER_ACTIVITY_MIGRATION.md) for frozen batch
+export, API preview/apply, source and stable identity reconciliation.
+
+```bash
+pg2mongo -c db.toml export-user-activities --output-dir /restricted/activities
+pg2mongo -c db.toml transfer user-activity --dry-run
+pg2mongo -c db.toml transfer user-activity --approve-anomalies
+```
+
+Only approve reviewed anomalies. A full transfer uses the separately configured
+activity export; use `--approve-activity-anomalies` after review if needed.
+
+### Predefined route catalog
+
+See [PREDEFINED_ROUTE_MIGRATION.md](PREDEFINED_ROUTE_MIGRATION.md) for the frozen extract, explicit ID collision review, API grants and appointment filter verification.
+
+```sh
+pg2mongo -c db.toml transfer predefined-route --dry-run
+pg2mongo -c db.toml transfer predefined-route
+```

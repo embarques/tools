@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from typing import Any, Dict, List
+import json
 
 import click
 from pg2mongo.contract import validate_document, validate_record
 from bson import ObjectId
 
 from pg2mongo.references import resolve_journal_accounts, validate_reference_batch
+from pg2mongo.employee_mapping import map_employee_rows
 from pg2mongo import collections as cols
 from pg2mongo.builders.journal_build import build_journal_transactions
 from pg2mongo.utils import pg_row_to_dict
@@ -50,8 +52,8 @@ WHERE gj.transaction_type_id IN (2, 3, 4, 8)
   AND inv.is_void = FALSE
   AND inv.registration = 'completed'
   AND gj.account_chart_id != 19
-  AND inv.time_modified BETWEEN SYMMETRIC %s AND %s
-ORDER BY gj.invoice_id, gj.transaction_id
+  AND inv.time_modified BETWEEN %s AND %s
+ORDER BY gj.invoice_id, gj.transaction_id, gj.id
 """
 
 
@@ -60,7 +62,11 @@ def load_journals_by_invoice(
     start_iso: str,
     end_iso: str,
     *,
+    db,
+    company_id: str,
     verbose: bool = False,
+    digest=None,
+    coverage=None,
 ) -> Dict[int, List[Dict[str, Any]]]:
     """
     Load journal rows for the invoice date window, grouped by Postgres ``invoice_id``.
@@ -71,6 +77,10 @@ def load_journals_by_invoice(
         cur.execute(JOURNALS_BY_INVOICE_SQL, (start_iso, end_iso))
         for row in cur:
             rec = pg_row_to_dict(row)
+            if digest is not None:
+                digest.update(json.dumps(rec, sort_keys=True, default=str).encode() + b"\n")
+            if coverage is not None:
+                coverage["selectedJournalLines"] += 1
             invoice_id = int(rec.get("invoice_id") or 0)
             if invoice_id <= 0:
                 continue
@@ -83,6 +93,10 @@ def load_journals_by_invoice(
             prior = transaction_owners.setdefault(transaction_id, invoice_id)
             if prior != invoice_id:
                 raise ValueError(f'Journal transaction {transaction_id} spans invoices; explicit allocation is required')
+    mapped = map_employee_rows(db, company_id, [row for rows in journals.values() for row in rows], ("supervisor_id",))
+    journals = {}
+    for row in mapped:
+        journals.setdefault(int(row["invoice_id"]), []).append(row)
     journals = {key: build_journal_transactions(rows) for key, rows in journals.items()}
 
     if verbose:

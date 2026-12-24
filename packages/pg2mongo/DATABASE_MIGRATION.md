@@ -53,7 +53,7 @@ in Step 1. The command-line tools must be available through `PATH`.
    not grant company/database provisioning. The matching onboarding API must be
    deployed first. Use the [Rust onboarding commands](https://github.com/embarques/emsys-cli/pull/1)
    with the [matching API operations](https://github.com/embarques/emsys-api/pull/443),
-   or their merged versions. No Go installation or separate admin executable is needed.
+   or their merged versions. Employee imports additionally require the Go operations CLI binary built from emsys-api. See [employee migration](EMPLOYEE_MIGRATION.md).
 
 3. **Create the company**
 
@@ -115,15 +115,27 @@ in Step 1. The command-line tools must be available through `PATH`.
 
    Run each command separately. If one fails, fix the error before continuing.
 
-   First load the catalogs and older records that your selected invoices may reference:
+   First follow [employee migration](EMPLOYEE_MIGRATION.md): configure the company ID, frozen extract,
+   existing audit user and Go operations CLI, and prepare active title/department catalogs.
+   Configure [predefined routes](PREDEFINED_ROUTE_MIGRATION.md) and [invoice-description migration](INVOICE_DESCRIPTION_MIGRATION.md) with its frozen extract, API URL and authorized bearer token.
+   Configure the full [customer extract](CUSTOMER_MIGRATION.md), [container extract](CONTAINER_MIGRATION.md), [pickup extract](PICKUP_MIGRATION.md), and [User Activity export](USER_ACTIVITY_MIGRATION.md). Load branches first, preview employees, then apply. Load older records that invoices may reference:
 
    ```sh
    pg2mongo -c "$MIGRATION_CONFIG" transfer branch
+   pg2mongo -c "$MIGRATION_CONFIG" transfer employee --dry-run
    pg2mongo -c "$MIGRATION_CONFIG" transfer employee
    pg2mongo -c "$MIGRATION_CONFIG" transfer user
-   pg2mongo -c "$MIGRATION_CONFIG" transfer tables --tables city,invoice_description
-   pg2mongo -c "$MIGRATION_CONFIG" transfer customer --start-date 1900-01-01 --end-date "$END_DATE"
-   pg2mongo -c "$MIGRATION_CONFIG" transfer container --start-date 1900-01-01 --end-date "$END_DATE"
+   pg2mongo -c "$MIGRATION_CONFIG" transfer tables --tables city
+   pg2mongo -c "$MIGRATION_CONFIG" transfer predefined-route --dry-run
+   pg2mongo -c "$MIGRATION_CONFIG" transfer predefined-route
+   pg2mongo -c "$MIGRATION_CONFIG" transfer invoice-description --dry-run
+   pg2mongo -c "$MIGRATION_CONFIG" transfer invoice-description
+   pg2mongo -c "$MIGRATION_CONFIG" transfer customer --dry-run
+   # Review conflicts and unresolved users before applying the complete extract.
+   pg2mongo -c "$MIGRATION_CONFIG" transfer customer
+   pg2mongo -c "$MIGRATION_CONFIG" transfer container --dry-run
+   # Review the container identity and sequence report before applying.
+   pg2mongo -c "$MIGRATION_CONFIG" transfer container
    pg2mongo -c "$MIGRATION_CONFIG" transfer delivery --start-year 1900 --end-year "${END_DATE%%-*}"
    ```
 
@@ -133,7 +145,7 @@ in Step 1. The command-line tools must be available through `PATH`.
    Then import all supported company records for your selected range:
 
    ```sh
-   pg2mongo -c "$MIGRATION_CONFIG" transfer all --start-date "$START_DATE" --end-date "$END_DATE" -v
+   pg2mongo -c "$MIGRATION_CONFIG" transfer all --approve-invoice-scope --start-date "$START_DATE" --end-date "$END_DATE" -v
    ```
 
    This runs the domain imports, including income statements, invoices, invoice

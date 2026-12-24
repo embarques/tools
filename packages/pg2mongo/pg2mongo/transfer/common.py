@@ -149,8 +149,8 @@ def get_date_window(
         )
 
     # Format for Postgres (TIMESTAMPTZ literal)
-    start_iso = start_dt.strftime("%Y-%m-%d %H:%M:%S%z")
-    end_iso = end_dt.strftime("%Y-%m-%d %H:%M:%S%z")
+    start_iso = start_dt.strftime("%Y-%m-%d %H:%M:%S.%f%z")
+    end_iso = end_dt.strftime("%Y-%m-%d %H:%M:%S.%f%z")
     return start_iso, end_iso
 
 def close_connections_safe(pg_conn, mongo_client):
