@@ -168,7 +168,7 @@ def run_operations(settings, company_id, input_path, *, apply=False):
     exe = operations_cli(settings)
     args = [exe, "db", "import-legacy-employees", "--company", company_id, "--input", str(input_path)]
     if apply:
-        args += ["--apply", "--actor-uid", settings.transfer.employee_actor_uid.strip()]
+        args += ["--apply", "--actor-uid", settings.employee_actor_uid]
     # Use the same connection as the Python importer. Production config mode
     # disables unrelated .env discovery; no credentials are passed on argv.
     env = {key: value for key, value in os.environ.items()

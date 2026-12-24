@@ -68,8 +68,17 @@ class MongoConfig(BaseModel):
 
 
 class APIConfig(BaseModel):
+    project_dir: str = ""  # EMSYS API source checkout for provisioning/seed assets.
     base_url: str = ""
     access_token: SecretStr = SecretStr("")
+
+
+class AdminConfig(BaseModel):
+    name: str = ""
+    uid: str = ""
+    email: str = ""
+    branch_id: int | None = Field(default=None, ge=1, le=65535, strict=True)
+    service_account: str = ""  # Path to Firebase Admin SDK JSON, not its contents.
 
 
 class LegacyConfig(BaseModel):
@@ -100,8 +109,14 @@ class Settings(BaseModel):
     postgres: PostgresConfig
     mongo: MongoConfig
     transfer: TransferConfig = Field(default_factory=TransferConfig)
+    admin: AdminConfig = Field(default_factory=AdminConfig)
     api: APIConfig = Field(default_factory=APIConfig)
     legacy: LegacyConfig = Field(default_factory=LegacyConfig)
+
+    @property
+    def employee_actor_uid(self) -> str:
+        """Explicit legacy audit actor overrides the configured administrator default."""
+        return self.transfer.employee_actor_uid.strip() or self.admin.uid.strip()
 
 
 def load_settings(config_path: Optional[str]) -> Settings:
@@ -124,4 +139,4 @@ def load_settings(config_path: Optional[str]) -> Settings:
     mongo = MongoConfig(**mongo_data)
     transfer = TransferConfig(**transfer_data)
 
-    return Settings(postgres=pg, mongo=mongo, transfer=transfer, api=APIConfig(**data.get("api", {})), legacy=LegacyConfig(**data.get("legacy", {})))
+    return Settings(postgres=pg, mongo=mongo, transfer=transfer, admin=AdminConfig(**data.get("admin", {})), api=APIConfig(**data.get("api", {})), legacy=LegacyConfig(**data.get("legacy", {})))

@@ -20,9 +20,17 @@ password = "your_mongo_password"
 #           username and password can be omitted or left empty.
 #
 # uri = "mongodb+srv://your_user:your_password@cluster0.example.mongodb.net/?retryWrites=true&w=majority&authSource=admin"
-# db = "clientdb"
+# db = "target_tenant_db"
 # username = ""
 # password = ""
+
+[admin]
+# Existing Firebase identity for THIS tenant only; use imported branch ID.
+name = ""
+uid = ""
+email = ""
+# branch_id = 1
+# service_account = "/private/firebase-adminsdk.json"
 
 [legacy]
 # Frozen legacy API server root, without /api. Use the actual authorized session.
@@ -38,7 +46,7 @@ upsert_key = "oldID"
 # Use the Go operations CLI built from emsys-api, not the standalone Rust CLI.
 employee_cli = "/usr/local/bin/emsys-cli"
 # employee_extract = "/restricted/path/employees.json"
-employee_actor_uid = "" # Existing tenant audit user UID
+# employee_actor_uid = "" # Optional distinct audit actor; defaults to admin.uid
 
 # Set true only after reviewing any existing, unmapped target employees.
 employee_reconciled_existing = false
@@ -58,3 +66,4 @@ pickup_actor_uid = "" # Optional verified tenant User UID for unresolved legacy 
 # Paste an authorized tenant Firebase ID token here or use EMSYS_API_TOKEN.
 # access_token = ""
 base_url = "https://YOUR_API_HOST/v1"
+# project_dir = "/path/to/emsys-api" # Required if checkout cannot be discovered automatically.

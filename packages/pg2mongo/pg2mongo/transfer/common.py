@@ -6,8 +6,8 @@ from typing import Tuple, Optional
 import click
 from pymongo import MongoClient
 
-from pg2mongo.config import load_settings, Settings, resolve_config_path
-from pg2mongo.cli.context import get_config_path, get_verbose
+from pg2mongo.config import load_settings, Settings, resolve_config_path, AdminConfig
+from pg2mongo.cli.context import get_config_path, get_verbose, get_admin_overrides
 from pg2mongo.clients import connect_postgres, connect_mongo, close_connections
 from pg2mongo.dates import inclusive_window, parse_user_date
 
@@ -19,7 +19,11 @@ def resolve_settings_from_ctx(ctx: click.Context, verbose: bool = False) -> Sett
     """Load settings using config_path / verbose from the Click context chain."""
     config_path = get_config_path(ctx)
     verbose = verbose or get_verbose(ctx)
-    return resolve_settings(config_path, verbose)
+    settings = resolve_settings(config_path, verbose)
+    overrides = get_admin_overrides(ctx)
+    if overrides:
+        settings.admin = AdminConfig(**{**settings.admin.model_dump(), **overrides})
+    return settings
 
 
 def resolve_settings(config_path: str | None, verbose: bool) -> Settings:

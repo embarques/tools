@@ -1,0 +1,115 @@
+"""Prepare the configured tenant administrator through the API's verified identity path."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import subprocess
+
+from bson import ObjectId
+import click
+
+from pg2mongo import collections as cols
+from pg2mongo.cli.context import admin_options, admin_overrides
+from pg2mongo.clients import connect_mongo
+from pg2mongo.config import AdminConfig
+from pg2mongo.employee_import import operations_cli
+from pg2mongo.employee_mapping import resolve_company
+from pg2mongo.readiness import administrator_errors
+from pg2mongo.transfer.common import resolve_settings_from_ctx
+
+
+def api_project_dir(settings):
+    configured = settings.api.project_dir.strip()
+    if configured:
+        candidates = [Path(configured).expanduser().resolve()]
+    else:
+        candidates = [p for parent in (Path.cwd(), *Path.cwd().parents)
+                      for p in (parent, parent / "emsys-api")]
+    for path in candidates:
+        module = path / "go.mod"
+        if module.is_file() and "module github.com/embarques/emsys-api" in module.read_text().splitlines():
+            return path
+    raise ValueError("Set api.project_dir to the EMSYS API checkout (required for API seeding)")
+
+
+def validate_admin(admin):
+    if not admin.name.strip() or not admin.uid.strip() or not admin.email.strip() or admin.branch_id is None:
+        raise ValueError("Set admin.name, admin.uid, admin.email and admin.branch_id in db.toml")
+    if len(admin.uid.strip()) > 128:
+        raise ValueError("admin.uid must be at most 128 characters")
+
+
+def prepare_administrator(client, settings, admin):
+    """Use the registry-bound database and a real existing branch; never create another tenant."""
+    validate_admin(admin)
+    company_id = resolve_company(client, settings)
+    registry = client[settings.mongo.registry_db]["companies"]
+    company = registry.find_one({"_id": ObjectId(company_id)})
+    name = company.get("name", "").strip() if company else ""
+    if not name or registry.count_documents({"dbName": settings.mongo.db}, limit=2) != 1:
+        raise ValueError("Target database must have exactly one named registered company")
+    db = client[settings.mongo.db]
+    if not db[cols.BRANCHES].find_one({"_id": admin.branch_id}):
+        raise ValueError("Configured administrator branch is absent from this tenant; import branches first")
+    uid, email = admin.uid.strip(), admin.email.strip()
+    # The API also validates the Firebase identity and guards against re-linking.
+    # Reject an imported user with this email before invoking any mutating operation.
+    collision = db[cols.USERS].find_one({"email": email, "uid": {"$ne": uid}})
+    if collision:
+        raise ValueError("Administrator email belongs to another tenant user; reconcile that identity explicitly")
+    project = api_project_dir(settings)
+    args = [str(Path(operations_cli(settings)).resolve()), "db", "prepare", "--name", name,
+            "--db-name", settings.mongo.db, "--resume", "--branch-id", str(admin.branch_id),
+            "--admin-uid", uid, "--admin-email", email, "--admin-name", admin.name.strip()]
+    if admin.service_account.strip():
+        key = Path(admin.service_account).expanduser().resolve()
+        if not key.is_file():
+            raise ValueError("Configured admin.service_account file does not exist")
+        args += ["--service-account", str(key)]
+    elif not os.environ.get("FIREBASE_SERVICE_ACCOUNT_JSON"):
+        raise ValueError("Set admin.service_account to the authorized Firebase Admin SDK JSON path")
+    uri = settings.mongo.build_uri()
+    # Never let a different API checkout's .env select another Mongo cluster or registry.
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith("MONGO") and key != "DATABASE_NAME"}
+    env.update(APP_ENV="production", MONGO_URI=uri, MONGODB_URI=uri,
+               MONGO_CLIENT_DATABASE=settings.mongo.registry_db)
+    result = subprocess.run(args, env=env, cwd=project, capture_output=True, text=True, timeout=420)
+    if result.returncode:
+        error = result.stderr.strip().replace(uri, "[redacted Mongo URI]")
+        if settings.mongo.password:
+            error = error.replace(settings.mongo.password, "[redacted]")
+        raise ValueError(f"EMSYS administrator preparation failed: {error or result.returncode}")
+    try:
+        payload = json.loads(result.stdout)
+        returned = payload["administrator"]
+        if (payload["company"]["id"] != company_id or payload["database"] != settings.mongo.db
+                or payload["firebaseLinked"] is not True or returned["uid"] != uid
+                or returned["email"].casefold() != email.casefold()
+                or returned["branch"]["id"] != admin.branch_id):
+            raise ValueError("EMSYS administrator result does not match the requested tenant identity")
+    except (KeyError, TypeError, AttributeError, json.JSONDecodeError) as exc:
+        raise ValueError("Invalid EMSYS administrator preparation result; reconcile before retrying") from exc
+    errors = administrator_errors(db, uid)
+    if errors:
+        raise ValueError("; ".join(errors))
+    return company_id
+
+
+@click.command("prepare-admin")
+@admin_options
+@click.option("--service-account", type=click.Path(dir_okay=False), help="Override admin.service_account.")
+@click.pass_context
+def prepare_admin_cmd(ctx, service_account, **flags):
+    """Prepare a registered tenant's configured administrator and linked employee."""
+    settings = resolve_settings_from_ctx(ctx)
+    admin = AdminConfig(**{**settings.admin.model_dump(), **admin_overrides(**flags),
+                           **({"service_account": service_account} if service_account is not None else {})})
+    try:
+        validate_admin(admin)
+        with connect_mongo(settings) as client:
+            company_id = prepare_administrator(client, settings, admin)
+        click.echo(f"Administrator ready for {settings.mongo.db} ({company_id}); verify Portal login.")
+    except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+        raise click.ClickException(str(exc)) from exc

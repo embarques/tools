@@ -3,6 +3,8 @@ from __future__ import annotations
 import click
 
 from pg2mongo.version import __version__
+from pg2mongo.cli.context import admin_options, admin_overrides
+from pg2mongo.prepare_admin import prepare_admin_cmd
 from pg2mongo.readiness import check_target_cmd
 from pg2mongo.source_audit import audit_source_cmd
 from pg2mongo.transfer.customer import customer_cmd
@@ -45,14 +47,16 @@ from pg2mongo.transfer.all import all_cmd
     count=True,
     help="Increase verbose output. Repeat for more detail, e.g. -vvvv.",
 )
+@admin_options
 @click.pass_context
-def cli(ctx: click.Context, config_path: str | None, verbose: int):
+def cli(ctx: click.Context, config_path: str | None, verbose: int, **admin_flags):
     """
     Postgres → MongoDB transfer toolkit.
     """
     ctx.ensure_object(dict)
     ctx.obj["config_path"] = config_path
     ctx.obj["verbose"] = verbose
+    ctx.obj["admin_overrides"] = admin_overrides(**admin_flags)
 
 
 @cli.command("version")
@@ -90,6 +94,7 @@ transfer_group.add_command(all_cmd, name="all")
 # Admin / utility
 cli.add_command(export_user_activity_cmd)
 cli.add_command(check_target_cmd)
+cli.add_command(prepare_admin_cmd)
 cli.add_command(audit_source_cmd)
 cli.add_command(init_indexes_cmd, name="init-indexes")
 cli.add_command(init_db_cmd, name="init-db")

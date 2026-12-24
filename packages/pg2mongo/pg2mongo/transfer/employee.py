@@ -16,8 +16,8 @@ def employee_input(settings, input_path, dry_run):
     path = legacy_input(settings, "employee", input_path, settings.transfer.employee_extract)
     read_extract(path)
     operations_cli(settings)
-    if not dry_run and not settings.transfer.employee_actor_uid.strip():
-        raise click.ClickException("Set transfer.employee_actor_uid to an existing tenant audit user UID")
+    if not dry_run and not settings.employee_actor_uid:
+        raise click.ClickException("Set admin.uid (or transfer.employee_actor_uid for a separate audit user)")
     return path
 
 

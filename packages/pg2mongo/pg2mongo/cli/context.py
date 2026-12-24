@@ -61,3 +61,24 @@ def verbose_option(func: F) -> F:
         count=True,
         help="Increase verbose output. Repeat for more detail, e.g. -vvvv.",
     )(func)
+
+
+def admin_options(func: F) -> F:
+    """Optional overrides for administrator settings; config remains the default."""
+    for flag, field, value_type in (
+        ("--admin-name", "admin_name", str),
+        ("--admin-uid", "admin_uid", str),
+        ("--admin-email", "admin_email", str),
+        ("--admin-branch-id", "admin_branch_id", click.IntRange(1, 65535)),
+    ):
+        func = click.option(flag, field, type=value_type, help="Override the corresponding [admin] db.toml field.")(func)
+    return func
+
+
+def admin_overrides(**values) -> dict:
+    return {key.removeprefix("admin_"): value for key, value in values.items() if value is not None}
+
+
+def get_admin_overrides(ctx: click.Context) -> dict:
+    """Root flags apply to all nested commands, including transfer all."""
+    return (ctx.find_root().obj or {}).get("admin_overrides", {})

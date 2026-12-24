@@ -3,6 +3,7 @@ from pg2mongo.money import balanced_accounts
 
 import click
 from pg2mongo import collections as cols
+from pg2mongo.employee_mapping import resolve_company
 from pg2mongo.clients import connect_mongo
 from pg2mongo.contract import validate_document, validate_record
 from pg2mongo.references import REFERENCE_FIELDS
@@ -118,17 +119,24 @@ def audit_models(db):
 @click.command('check-target')
 @click.option('--models-only', is_flag=True, help='Check stored objects and references without administrator/Firebase setup.')
 @click.option('--setup-only', is_flag=True, help='Check API seeds/indexes before the import.')
-@click.option('--admin-uid', help='Firebase UID of the administrator (required for the final check).')
+@click.option('--admin-uid', help='Override admin.uid from db.toml for the final check.')
 @click.pass_context
 def check_target_cmd(ctx, setup_only, admin_uid, models_only):
     """Read-only local tenant checks; does not certify source completeness or Firebase."""
     if setup_only and models_only:
         raise click.UsageError('Choose either --setup-only or --models-only')
-    if not setup_only and not models_only and not admin_uid:
-        raise click.UsageError('--admin-uid is required unless --setup-only is used')
     settings = resolve_settings_from_ctx(ctx)
+    if not setup_only and not models_only:
+        admin_uid = (admin_uid if admin_uid is not None else settings.admin.uid).strip()
+        if not admin_uid:
+            raise click.UsageError('Set admin.uid in db.toml or pass --admin-uid')
     client = connect_mongo(settings)
     try:
+        if not setup_only and not models_only:
+            try:
+                resolve_company(client, settings)
+            except ValueError as exc:
+                raise click.ClickException(str(exc)) from exc
         db = client[settings.mongo.db]
         errors = audit_models(db) if models_only else (setup_errors(db) if setup_only else audit_target(db, admin_uid))
         for error in errors:

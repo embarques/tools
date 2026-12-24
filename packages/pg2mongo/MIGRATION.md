@@ -1,6 +1,5 @@
-# Migrate Tenares
+# Migrate a company
 
-Example: database `tenaresdb`, administrator `elk`, November 2026.
 Rehearse on a disposable tenant first. Freeze and back up the source and target; keep legacy sync and staff writes off until validated.
 Replace the company ID, Firebase UID/email and dates with your actual values.
 
@@ -30,7 +29,7 @@ From **emsys-api**, using the API's existing target `.env`:
 
 ```bash
 emsys-cli db ping
-emsys-cli tenant create --name "Tenares" --db-name tenaresdb
+emsys-cli tenant create --name "COMPANY_NAME" --db-name COMPANY_DB
 ```
 
 Save the company ObjectID. Do not create or drop a database manually.
@@ -43,9 +42,16 @@ credentials. Set or add the relevant fields below to their existing sections:
 
 ```toml
 [mongo]
-db = "tenaresdb"
+db = "COMPANY_DB"
 company_id = "COMPANY_OBJECT_ID"
 registry_db = "clientdb"
+
+[admin]
+name = "ADMIN_NAME"
+uid = "ADMIN_FIREBASE_UID"
+email = "ADMIN_EMAIL"
+branch_id = 1
+service_account = "/private/firebase-adminsdk.json"
 
 [legacy]
 base_url = "https://YOUR_LEGACY_API_HOST"
@@ -53,17 +59,13 @@ base_url = "https://YOUR_LEGACY_API_HOST"
 # authorization = "Bearer LEGACY_TOKEN"
 # cookie = "sessionid=LEGACY_SESSION"
 
-[transfer]
-employee_cli = "/usr/local/bin/emsys-cli"
-employee_actor_uid = "ELK_FIREBASE_UID"
-
 [api]
-base_url = "https://api-dev.embarqueros.com/v1"
+base_url = "https://YOUR_TARGET_API_HOST/v1"
+project_dir = "/path/to/emsys-api"
 # access_token = "FIREBASE_ID_TOKEN"
 ```
 
-Use the actual source URL and target API URL. Legacy authorization must match
-the legacy server's authentication scheme. Keep secrets in private db.toml.
+Use the actual imported branch ID, authorized Firebase Admin SDK file, API checkout and URLs. Keep db.toml private. (The API checkout is discovered automatically when it is under a parent directory as `emsys-api`.)
 You do **not** need to set extract paths or create export files; remove old
 placeholder `*_extract` settings, or keep real frozen file overrides if desired.
 
@@ -72,25 +74,15 @@ pg2mongo test-connection
 pg2mongo init-indexes
 ```
 
-## 4. Create elk
+## 4. Prepare the administrator
 
 From the importer directory:
 
 ```bash
 pg2mongo transfer branch
 pg2mongo transfer user
+pg2mongo prepare-admin
 ```
-
-From **emsys-api**, using elk's verified existing Firebase identity and actual
-imported branch ID (1 is an example):
-
-```bash
-emsys-cli db prepare --name "Tenares" --db-name tenaresdb --resume \
-  --branch-id 1 --admin-uid ELK_FIREBASE_UID \
-  --admin-email ELK_FIREBASE_EMAIL --admin-name elk
-```
-
-If elk already exists in the imported users, see **Administrator recovery** below.
 
 Restart the API, log in as the administrator and set `api.access_token` in db.toml.
 
@@ -118,10 +110,10 @@ Wait for the command to finish successfully. The CLI prints its progress and sav
 From the importer directory:
 
 ```bash
-pg2mongo check-target --admin-uid ELK_FIREBASE_UID
+pg2mongo check-target
 ```
 
-Restart the API, log in as elk, and verify the imported invoice totals, labels,
+Restart the API, log in as the configured administrator, and verify the imported invoice totals, labels,
 balances and journals against the source before releasing staff.
 
 ---
@@ -196,18 +188,61 @@ on that resource; never approve unexplained errors. For a separate whole-source 
 
 ## Reference: Administrator recovery
 
-If elk's email already belongs to an imported user, prepare a distinct
-authorized bootstrap administrator and use its UID as `employee_actor_uid`.
-Link elk's original user to the verified Firebase identity, administrator role,
-branch and exactly one active employee; preserve its legacy ID. From the API repository:
+If the configured administrator email already belongs to an imported user,
+preparation stops rather than silently relinking it. Reconcile the original
+identity using the authorized API/Portal identity workflow, preserving its
+legacy ID, branch, role and active employee link. Retry with the same verified
+identity. If a distinct authorized bootstrap administrator is needed, configure
+that identity under `[admin]` for preparation; don't rename an existing user or
+grant another company's identity access. After explicit reconciliation, from the API repository:
 
 ```bash
-emsys-cli user sync-firebase --company COMPANY_OBJECT_ID --uid ELK_FIREBASE_UID
+emsys-cli user sync-firebase --company COMPANY_OBJECT_ID --uid ADMIN_FIREBASE_UID
 ```
 
 Reconcile other unmapped employees instead of bypassing the employee review.
 Verify label/sequence settings, tenant isolation and new invoice and payment
 workflows in rehearsal. Open today's closeout through the Portal before launch.
+
+## Reference: Administrator overrides
+
+The normal commands read `[admin]` from db.toml. Optional flags override values
+for that invocation only:
+
+```bash
+pg2mongo prepare-admin --admin-name ADMIN_NAME --admin-uid ADMIN_FIREBASE_UID --admin-email ADMIN_EMAIL --admin-branch-id 1
+pg2mongo --admin-uid ADMIN_FIREBASE_UID transfer all --start-date 2026-11-01 --end-date 2026-11-30
+pg2mongo check-target --admin-uid ADMIN_FIREBASE_UID
+```
+
+The configured administrator UID is the default employee migration audit actor.
+An existing `transfer.employee_actor_uid` can explicitly select a distinct
+authorized audit user. Historical pickup creator fallback stays opt-in through
+`transfer.pickup_actor_uid`; the CLI does not attribute unknown legacy actions
+to the administrator automatically.
+
+## Example: Tenares
+
+Use the same workflow above with these tenant-specific settings:
+
+```toml
+[mongo]
+db = "tenaresdb"
+company_id = "TENARES_COMPANY_OBJECT_ID"
+
+[admin]
+name = "elk"
+uid = "ELK_FIREBASE_UID"
+email = "ELK_FIREBASE_EMAIL"
+branch_id = 1
+service_account = "/private/firebase-adminsdk.json"
+```
+
+Use the actual Firebase identity and imported branch, not placeholder values.
+The administrator and database name are not global defaults. Existing migration
+mappers are based on the legacy Tenares source contracts (including branch and
+source-system mappings); other companies must satisfy those contracts or have
+their mappings reviewed before import.
 
 [Technical reference and recovery procedures](docs/migrations/) ·
 [Historical audits](docs/audits/)

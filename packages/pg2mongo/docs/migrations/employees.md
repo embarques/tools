@@ -45,15 +45,19 @@ connection settings):
 company_id = "TARGET_COMPANY_OBJECT_ID"
 registry_db = "clientdb"
 
+[admin]
+uid = "EXISTING_TENANT_ADMIN_UID"
+
 [transfer]
 upsert_key = "oldID"
 employee_cli = "/absolute/path/to/emsys-api/bin/emsys-cli"
 employee_extract = "/restricted/storage/employees.json"
-employee_actor_uid = "EXISTING_TENANT_USER_UID"
+# employee_actor_uid = "EXISTING_TENANT_USER_UID" # Optional override for a separate audit actor
 employee_reconciled_existing = false
 ```
 
-The company ID must resolve to exactly the configured tenant database. The subprocess
+The configured administrator UID is the default employee audit actor; the optional
+legacy actor setting overrides it. The company ID must resolve to exactly the configured tenant database. The subprocess
 receives the same Mongo URI and registry as the importer through its environment;
 its config-loading mode disables unrelated .env discovery. The configured URI
 determines whether it is a staging or production target. It must point to staging

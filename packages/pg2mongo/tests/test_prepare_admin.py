@@ -1,0 +1,179 @@
+from contextlib import nullcontext
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, MagicMock
+
+from bson import ObjectId
+from click.testing import CliRunner
+import pytest
+
+from pg2mongo.cli.main import cli
+from pg2mongo.config import Settings, load_settings
+from pg2mongo import prepare_admin as module
+from pg2mongo import readiness
+
+COMPANY = "64d5c0b0d1eab2aaf30b1818"
+
+
+@pytest.fixture
+def config(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "db.toml"
+    path.write_text("""
+[postgres]
+server = "source"
+db = "legacy"
+username = "reader"
+password = "private"
+[mongo]
+uri = "mongodb://localhost:27017"
+db = "acmedb"
+company_id = "64d5c0b0d1eab2aaf30b1818"
+registry_db = "clientdb"
+[admin]
+name = "Acme Admin"
+uid = "acme-uid"
+email = "admin@example.com"
+branch_id = 7
+""")
+    return path
+
+
+def test_admin_config_and_legacy_actor_override(config):
+    settings = load_settings(None)
+    assert settings.admin.name == "Acme Admin"
+    assert settings.admin.branch_id == 7
+    assert settings.employee_actor_uid == "acme-uid"
+    settings.transfer.employee_actor_uid = "reviewed-audit-user"
+    assert settings.employee_actor_uid == "reviewed-audit-user"
+    # Old files still load without an admin section.
+    config.write_text(config.read_text().split("[admin]")[0])
+    assert load_settings(None).admin.uid == ""
+
+
+def test_prepare_local_and_global_overrides(config, monkeypatch):
+    client = object()
+    monkeypatch.setattr(module, "connect_mongo", lambda *a: nullcontext(client))
+    prepare = Mock(return_value=COMPANY)
+    monkeypatch.setattr(module, "prepare_administrator", prepare)
+    result = CliRunner().invoke(cli, ["--admin-uid", "root-uid", "prepare-admin",
+                                      "--admin-uid", "local-uid", "--admin-branch-id", "8"])
+    assert result.exit_code == 0, result.output
+    passed_client, settings, admin = prepare.call_args.args
+    assert passed_client is client
+    assert settings.admin.uid == "root-uid"
+    assert settings.employee_actor_uid == "root-uid"
+    assert (admin.uid, admin.branch_id, admin.name, admin.email) == (
+        "local-uid", 8, "Acme Admin", "admin@example.com")
+    assert load_settings(None).admin.uid == "acme-uid"
+
+
+def test_check_target_reads_config_and_supports_override(config, monkeypatch):
+    client = MagicMock()
+    monkeypatch.setattr(readiness, "connect_mongo", lambda *a: client)
+    monkeypatch.setattr(readiness, "resolve_company", lambda *a: COMPANY)
+    audit = Mock(return_value=[])
+    monkeypatch.setattr(readiness, "audit_target", audit)
+    runner = CliRunner()
+    for flags, expected in [([], "acme-uid"), (["--admin-uid", "other-uid"], "other-uid")]:
+        result = runner.invoke(cli, ["check-target", *flags])
+        assert result.exit_code == 0, result.output
+        assert audit.call_args.args[1] == expected
+
+
+def test_prepare_requires_complete_identity_before_connecting(config, monkeypatch):
+    config.write_text(config.read_text().split("[admin]")[0])
+    connection = Mock()
+    monkeypatch.setattr(module, "connect_mongo", connection)
+    result = CliRunner().invoke(cli, ["prepare-admin"])
+    assert result.exit_code != 0
+    assert "Set admin.name" in result.output
+    connection.assert_not_called()
+
+
+@pytest.fixture
+def fake_target(config, tmp_path):
+    settings = load_settings(None)
+    key = tmp_path / "firebase.json"
+    key.touch()
+    settings.admin.service_account = str(key)
+    registry = MagicMock()
+    client = {"clientdb": {"companies": registry}, "acmedb": {"branches": MagicMock(), "users": MagicMock()}}
+    registry.find_one.return_value = {"_id": ObjectId(COMPANY), "name": "Acme", "dbName": "acmedb"}
+    registry.count_documents.return_value = 1
+    db = client["acmedb"]
+    db["branches"].find_one.return_value = {"_id": 7}
+    db["users"].find_one.return_value = None
+    return client, settings, db, registry
+
+
+def test_prepare_uses_exact_target_and_verified_api_command(fake_target, tmp_path, monkeypatch):
+    client, settings, db, registry = fake_target
+    monkeypatch.setattr(module, "operations_cli", lambda s: "/usr/local/bin/emsys-cli")
+    monkeypatch.setattr(module, "api_project_dir", lambda s: tmp_path)
+    monkeypatch.setattr(module, "administrator_errors", lambda d, u: [])
+    result = {"company": {"id": COMPANY}, "database": "acmedb", "firebaseLinked": True,
+              "administrator": {"uid": "acme-uid", "email": "admin@example.com", "branch": {"id": 7}}}
+    command = Mock(return_value=SimpleNamespace(returncode=0, stdout=json.dumps(result), stderr=""))
+    monkeypatch.setattr(module.subprocess, "run", command)
+    monkeypatch.setenv("MONGODB_URI", "mongodb://wrong-target")
+    monkeypatch.setenv("MONGO_CLIENT_DATABASE", "wrong-registry")
+    assert module.prepare_administrator(client, settings, settings.admin) == COMPANY
+    args = command.call_args.args[0]
+    assert args[:3] == ["/usr/local/bin/emsys-cli", "db", "prepare"]
+    assert args[args.index("--name") + 1] == "Acme"
+    assert args[args.index("--db-name") + 1] == "acmedb"
+    assert args[args.index("--branch-id") + 1] == "7"
+    assert args[args.index("--admin-uid") + 1] == "acme-uid"
+    assert args[args.index("--service-account") + 1] == settings.admin.service_account
+    env = command.call_args.kwargs["env"]
+    assert env["MONGO_URI"] == env["MONGODB_URI"] == settings.mongo.build_uri()
+    assert env["MONGO_CLIENT_DATABASE"] == "clientdb"
+    assert env["APP_ENV"] == "production"
+    assert command.call_args.kwargs["cwd"] == tmp_path
+    # A mismatched response cannot be reported as success.
+    result["company"]["id"] = "other-tenant"
+    command.return_value.stdout = json.dumps(result)
+    with pytest.raises(ValueError, match="does not match"):
+        module.prepare_administrator(client, settings, settings.admin)
+
+
+@pytest.mark.parametrize("problem", ["wrong-db", "duplicate-db", "missing-branch", "email-collision"])
+def test_prepare_blocks_unsafe_targets(fake_target, monkeypatch, problem):
+    client, settings, db, registry = fake_target
+    if problem == "wrong-db":
+        registry.find_one.return_value["dbName"] = "anotherdb"
+    elif problem == "duplicate-db":
+        registry.count_documents.return_value = 2
+    elif problem == "missing-branch":
+        db["branches"].find_one.return_value = None
+    else:
+        db["users"].find_one.return_value = {"_id": 99}
+    command = Mock()
+    monkeypatch.setattr(module.subprocess, "run", command)
+    with pytest.raises(ValueError):
+        module.prepare_administrator(client, settings, settings.admin)
+    command.assert_not_called()
+
+
+def test_employee_operations_uses_configured_admin_as_actor(config, monkeypatch):
+    from pg2mongo import employee_import
+    settings = load_settings(None)
+    command = Mock(return_value=SimpleNamespace(returncode=0, stdout="{}", stderr=""))
+    monkeypatch.setattr(employee_import.subprocess, "run", command)
+    monkeypatch.setattr(employee_import, "operations_cli", lambda s: "/usr/local/bin/emsys-cli")
+    employee_import.run_operations(settings, COMPANY, Path("employees.json"), apply=True)
+    args = command.call_args.args[0]
+    assert args[args.index("--actor-uid") + 1] == "acme-uid"
+
+
+def test_api_checkout_discovery(config, tmp_path):
+    settings = load_settings(None)
+    api = tmp_path / "emsys-api"
+    api.mkdir()
+    (api / "go.mod").write_text("module github.com/embarques/emsys-api\n")
+    assert module.api_project_dir(settings) == api
+    settings.api.project_dir = str(tmp_path / "missing")
+    with pytest.raises(ValueError, match="api.project_dir"):
+        module.api_project_dir(settings)

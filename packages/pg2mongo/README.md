@@ -189,6 +189,8 @@ If either side fails, the error is printed under that section (bad credentials, 
 
 Provision and seed the tenant with `emsys-cli tenant create` first. Importer setup only creates resume indexes and counters; application indexes are owned by `emsys-cli db migrate`.
 
+Configure the tenant administrator under `[admin]` in db.toml. After importing branches and users, run `pg2mongo prepare-admin`; `pg2mongo check-target` reads the same configured UID. See [MIGRATION.md](MIGRATION.md) for the complete sequence.
+
 ### Standard init (idempotent)
 
 ```bash
