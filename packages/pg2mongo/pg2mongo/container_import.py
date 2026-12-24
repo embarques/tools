@@ -215,7 +215,7 @@ def import_containers(db, company_id, pg, path, report_path, *, dry_run):
 
 
 def migrate_tenant(settings, company_id):
-    """After dependent records are loaded, reconcile through the API operations CLI."""
+    """After dependent records are loaded, reconcile through the local Rust operations CLI."""
     import subprocess
     from pg2mongo.employee_import import operations_arguments, operations_environment
 

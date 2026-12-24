@@ -176,7 +176,7 @@ def existing_activities(db, rows):
 
 
 def run_activity_operations(settings, company_id, raw, *, apply):
-    """Rust forwards the immutable batch; the authenticated API owns writes/classification."""
+    """Rust forwards the immutable batch to the local MongoDB migration engine."""
     env = operations_environment(settings)
     with tempfile.TemporaryDirectory(prefix="pg2mongo-activity-") as directory:
         path = Path(directory) / "batch.json"

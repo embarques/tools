@@ -26,28 +26,10 @@ source .venv/bin/activate
 python -m pip install -e .
 ```
 
-Deploy the matching API revision before running these commands. The API image
-no longer includes a Go CLI. Remove or replace any previously installed Go binary;
-The importer rejects the retired executable before invoking migration work.
-
-## 2. Create the company
-
-Configure the target API and Firebase operator ID token in a private `.env` (or
-export them in your shell). There is no separate CLI login or saved session:
-
-```dotenv
-EMSYS_API_URL=https://YOUR_TARGET_API_HOST/v1
-EMSYS_API_TOKEN=YOUR_FIREBASE_OPERATOR_ID_TOKEN
-```
-
-Then run:
-
-```bash
-emsys-cli db ping
-emsys-cli tenant create --name "COMPANY_NAME" --db-name COMPANY_DB
-```
-
-Save the company ObjectID. Do not create or drop a database manually.
+No deployed EMSYS API, API URL, bearer token, auth login or Go helper is required.
+The Rust executable connects directly using your existing MongoDB/Firebase credentials.
+For an already registered company, keep its ObjectID in the existing db.toml.
+For a fresh company, use `emsys-cli --config ./db.toml tenant create --name COMPANY_NAME --db-name COMPANY_DB`.
 
 ## 3. Configure db.toml once
 
@@ -66,6 +48,7 @@ name = "ADMIN_NAME"
 uid = "ADMIN_FIREBASE_UID"
 email = "ADMIN_EMAIL"
 branch_id = 1
+service_account = "/private/firebase-adminsdk.json"
 
 [legacy]
 base_url = "https://YOUR_LEGACY_API_HOST"
@@ -73,25 +56,16 @@ base_url = "https://YOUR_LEGACY_API_HOST"
 # authorization = "Bearer LEGACY_TOKEN"
 # cookie = "sessionid=LEGACY_SESSION"
 
-[api]
-base_url = "https://YOUR_TARGET_API_HOST/v1"
-access_token = "YOUR_FIREBASE_OPERATOR_ID_TOKEN"
+
 ```
 
-Use the actual imported branch ID and URLs. Keep db.toml private. Firebase Admin SDK
-credentials belong only on the deployed API host. No API checkout is needed.
-In `[transfer]`, set `employee_cli = "emsys-cli"` (or the installed Rust path).
-The same configured Firebase token authenticates tools' own HTTP requests and all
-Rust migration subprocesses. Precedence is a nonempty exported `EMSYS_API_TOKEN`,
-then `api.access_token` in db.toml, then `transfer.cli_env_file` or automatically
-found `.env`. Set the optional `cli_env_file = "/private/emsys-cli.env"` only when
-you already keep the token in a separate private environment file. No additional
-file is required. `api.base_url` selects the subprocess API even if the file names
-another URL. Tokens are passed through environment only, never argv or reports.
-The Rust migration path does not need Firebase client keys/project ID or a saved
-refresh token. Missing credentials stop before requests; for HTTP 401 replace the
-expired/invalid configured token and retry with the same frozen snapshots. HTTP
-403 means the configured identity lacks the exact operator grant.
+Keep your existing PostgreSQL, MongoDB and local Firebase service-account settings.
+Set `[transfer] employee_cli = "/usr/local/bin/emsys-cli"`. Tools passes the selected
+existing db.toml to Rust, so no duplicate credentials/configuration are needed.
+The Firebase credential needs the same IAM authority as the former Go workflow.
+The configured audit user must be active in the selected tenant. API URL/token
+fields are ignored by the migration path.
+
 You do **not** need to set extract paths or create export files; remove old
 placeholder `*_extract` settings, or keep real frozen file overrides if desired.
 
@@ -110,15 +84,8 @@ pg2mongo transfer user
 pg2mongo prepare-admin
 ```
 
-Administrator preparation shows progress while Rust calls the deployed API.
-The trusted operator requires the exact Firebase `emsysOperations` grants for
-`db.prepare`, `db.migrate`, `db.import-legacy-employees` and
-`db.import-legacy-user-activities`, plus `db.ping`, `tenant.create`, `db.seed` and
-`user.sync-firebase` when used. Tenant Administrator roles do not grant platform
-access. The employee import actor must also exist in the selected tenant.
-
-Verify administrator access through the Portal. Keep the configured migration
-token authorized for the platform operations and required tenant API imports.
+Administrator preparation uses the local Firebase Admin SDK credential file and
+MongoDB directly. Verify the prepared administrator through the Portal separately.
 
 ```bash
 pg2mongo check-target --setup-only
@@ -296,3 +263,10 @@ their mappings reviewed before import.
 
 [Technical reference and recovery procedures](docs/migrations/) ·
 [Historical audits](docs/audits/)
+
+## Native Rust port limitations
+
+The native port rejects legacy ObjectID loan history and old route/crew references
+before migration writes. These historical conversions are not yet Go-parity.
+Do not treat a successful connection check as migration/cutover certification.
+The implementation was compile-checked only; no tests or live migrations were run.

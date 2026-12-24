@@ -5,7 +5,7 @@ from typing import Optional
 
 import click
 import tomllib
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import BaseModel, Field, PrivateAttr, SecretStr
 
 from pg2mongo.mongo_uri import build_mongo_uri
 
@@ -68,7 +68,7 @@ class MongoConfig(BaseModel):
 
 
 class APIConfig(BaseModel):
-    project_dir: str = ""  # Legacy compatibility setting; Rust CLI operations use base_url.
+    project_dir: str = ""  # Optional API checkout used only to build the bundled local engine.
     base_url: str = ""
     access_token: SecretStr = SecretStr("")
 
@@ -78,7 +78,7 @@ class AdminConfig(BaseModel):
     uid: str = ""
     email: str = ""
     branch_id: int | None = Field(default=None, ge=1, le=65535, strict=True)
-    service_account: str = ""  # Legacy compatibility setting; administration credentials stay on the API host.
+    service_account: str = ""  # Local authorized Firebase Admin SDK JSON path for direct migration.
 
 
 class LegacyConfig(BaseModel):
@@ -107,6 +107,7 @@ class TransferConfig(BaseModel):
 
 
 class Settings(BaseModel):
+    _config_path: Path | None = PrivateAttr(default=None)
     postgres: PostgresConfig
     mongo: MongoConfig
     transfer: TransferConfig = Field(default_factory=TransferConfig)
@@ -140,4 +141,6 @@ def load_settings(config_path: Optional[str]) -> Settings:
     mongo = MongoConfig(**mongo_data)
     transfer = TransferConfig(**transfer_data)
 
-    return Settings(postgres=pg, mongo=mongo, transfer=transfer, admin=AdminConfig(**data.get("admin", {})), api=APIConfig(**data.get("api", {})), legacy=LegacyConfig(**data.get("legacy", {})))
+    settings = Settings(postgres=pg, mongo=mongo, transfer=transfer, admin=AdminConfig(**data.get("admin", {})), api=APIConfig(**data.get("api", {})), legacy=LegacyConfig(**data.get("legacy", {})))
+    settings._config_path = path.resolve()
+    return settings

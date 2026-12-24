@@ -164,31 +164,32 @@ def operations_cli(settings):
     # The retired Go binary accepts several identical mutating commands. Reject
     # it before invoking any operation, even if an old absolute path is configured.
     try:
-        result = subprocess.run([exe, "--version"], env=operations_environment(settings),
-                                capture_output=True, text=True, check=False, timeout=10)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise ValueError("Could not verify the Rust emsys-cli executable; reinstall from embarques/emsys-cli") from exc
-    if result.returncode or not result.stdout.strip().startswith("emsys-cli "):
-        raise ValueError("Configured executable is not the supported Rust emsys-cli; replace the retired Go CLI from embarques/emsys-cli")
+        result = subprocess.run([exe, "migration-info"], capture_output=True, text=True, check=False, timeout=10)
+        capability = json.loads(result.stdout) if result.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+        raise ValueError("Install the direct-migration Rust CLI with make install-cli from emsys-cli") from exc
+    if not isinstance(capability, dict) or capability.get("transport") != "mongodb" or capability.get("protocolVersion") != 1 or capability.get("requiresApi") is not False:
+        raise ValueError("The installed CLI still requires the API or is the retired Go CLI; install the direct-migration Rust CLI with make install-cli")
     return exe
 
 
 def operations_environment(settings):
-    """Use the configured API target without passing database/Admin SDK secrets to Rust."""
+    """Pass the selected database/Firebase connection, never an API login/token."""
     env = {key: value for key, value in os.environ.items()
-           if not key.startswith("MONGO") and key not in {
-               "DATABASE_NAME", "FIREBASE_SERVICE_ACCOUNT_JSON", "GOOGLE_APPLICATION_CREDENTIALS"}}
-    base = settings.api.base_url.strip().rstrip("/")
-    if not base:
-        raise ValueError("Set api.base_url to the deployed EMSYS API for Rust CLI operations")
-    from pg2mongo.tenant_api import configured_api_token
-    env["EMSYS_API_URL"] = base.removesuffix("/v1")
-    env["EMSYS_API_TOKEN"] = configured_api_token(settings)
+           if key not in {"EMSYS_API_URL", "EMSYS_API_TOKEN"}
+           and not key.startswith("MONGO") and key != "DATABASE_NAME"}
+    env.update(MONGO_URI=settings.mongo.build_uri(),
+               MONGO_CLIENT_DATABASE=settings.mongo.registry_db)
+    if settings.admin.service_account.strip():
+        env["FIREBASE_SERVICE_ACCOUNT_JSON"] = str(Path(settings.admin.service_account).expanduser().resolve())
     return env
 
 
 def operations_arguments(settings):
     args = [operations_cli(settings)]
+    path = getattr(settings, "_config_path", None)
+    if path is not None:
+        args += ["--config", str(path)]
     if settings.transfer.cli_env_file.strip():
         args += ["--env", str(Path(settings.transfer.cli_env_file).expanduser().resolve())]
     return args
@@ -199,7 +200,7 @@ def run_operations(settings, company_id, input_path, *, apply=False):
     if apply:
         args.append("--apply")
         if settings.employee_actor_uid:
-            args += ["--expected-actor-uid", settings.employee_actor_uid]
+            args += ["--actor-uid", settings.employee_actor_uid]
     env = operations_environment(settings)
     uri = settings.mongo.build_uri()
     result = subprocess.run(args, env=env, capture_output=True, text=True, check=False, timeout=330)

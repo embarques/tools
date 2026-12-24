@@ -72,8 +72,12 @@ def prepare_administrator(client, settings, admin):
             "--db-name", settings.mongo.db, "--resume", "--expected-company-id", company_id,
             "--branch-id", str(admin.branch_id),
             "--admin-uid", uid, "--admin-email", email, "--admin-name", admin.name.strip()]
-    # Firebase Admin SDK credentials are configured only on the API server.
-    # Legacy admin.service_account configuration is no longer passed to the CLI.
+    # Firebase credentials are local, exactly as in the original Go workflow.
+    if admin.service_account.strip():
+        key = Path(admin.service_account).expanduser().resolve()
+        if not key.is_file():
+            raise ValueError("Configured admin.service_account file does not exist")
+        args += ["--service-account", str(key)]
     uri = settings.mongo.build_uri()
     env = operations_environment(settings)
     click.echo("Preparing tenant database, administrator and Firebase profile...", err=True)
@@ -128,12 +132,10 @@ def validate_prepare_result(stdout, company_id, database, admin):
 
 @click.command("prepare-admin")
 @admin_options
-@click.option("--service-account", type=click.Path(dir_okay=False), help="Retired: configure Firebase credentials on the API server.")
+@click.option("--service-account", type=click.Path(dir_okay=False), help="Override the local Firebase Admin SDK JSON path.")
 @click.pass_context
 def prepare_admin_cmd(ctx, service_account, **flags):
     """Prepare a registered tenant's configured administrator and linked employee."""
-    if service_account is not None:
-        raise click.ClickException("--service-account is retired; configure Firebase administration credentials on the API server")
     settings = resolve_settings_from_ctx(ctx)
     admin = AdminConfig(**{**settings.admin.model_dump(), **admin_overrides(**flags),
                            **({"service_account": service_account} if service_account is not None else {})})
