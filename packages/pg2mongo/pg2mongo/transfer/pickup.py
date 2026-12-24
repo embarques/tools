@@ -8,13 +8,11 @@ from pg2mongo.dates import parse_user_date
 from pg2mongo.employee_mapping import resolve_company
 from pg2mongo.pickup_import import import_pickups, read_pickup_extract
 from pg2mongo.transfer.common import resolve_settings_from_ctx
+from pg2mongo.source_snapshot import legacy_input
 
 
-def pickup_input(settings, input_path):
-    value = input_path or settings.transfer.pickup_extract
-    if not value:
-        raise click.ClickException("Supply --input or transfer.pickup_extract (complete frozen Tenares pickup JSON)")
-    path = Path(value).expanduser().resolve()
+def pickup_input(settings, input_path, *, include_completed=False):
+    path = legacy_input(settings, "pickup", input_path, settings.transfer.pickup_extract, include_completed=include_completed)
     read_pickup_extract(path)
     return path
 
@@ -34,7 +32,7 @@ def pickup_cmd(ctx, input_path, report_path, include_completed, start_date, end_
     verbose = resolve_verbose(ctx, verbose)
     settings = resolve_settings_from_ctx(ctx, verbose=verbose)
     try:
-        path = pickup_input(settings, input_path)
+        path = pickup_input(settings, input_path, include_completed=include_completed)
         mode = "preview" if dry_run else "apply"
         report = Path(report_path).expanduser().resolve() if report_path else path.with_suffix(f".{mode}.report.json")
         if report == path:

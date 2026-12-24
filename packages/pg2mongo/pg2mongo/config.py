@@ -5,7 +5,7 @@ from typing import Optional
 
 import click
 import tomllib
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 from pg2mongo.mongo_uri import build_mongo_uri
 
@@ -69,10 +69,19 @@ class MongoConfig(BaseModel):
 
 class APIConfig(BaseModel):
     base_url: str = ""
+    access_token: SecretStr = SecretStr("")
+
+
+class LegacyConfig(BaseModel):
+    base_url: str = ""
+    authorization: SecretStr = SecretStr("")
+    cookie: SecretStr = SecretStr("")
+    page_size: int = Field(default=100, ge=1, le=1000)
 
 
 class TransferConfig(BaseModel):
     upsert_key: str = "oldID"
+    snapshot_dir: str = "~/.pg2mongo/snapshots"
     user_activity_extract: str = ""
     predefined_route_extract: str = ""
     pickup_extract: str = ""
@@ -81,7 +90,7 @@ class TransferConfig(BaseModel):
     customer_extract: str = ""
     employee_extract: str = ""
     employee_actor_uid: str = ""
-    employee_cli: str = ""
+    employee_cli: str = "/usr/local/bin/emsys-cli"
     employee_reconciled_existing: bool = False
     invoice_description_extract: str = ""
     invoice_description_exclusions: dict[int, str] = Field(default_factory=dict)
@@ -92,6 +101,7 @@ class Settings(BaseModel):
     mongo: MongoConfig
     transfer: TransferConfig = Field(default_factory=TransferConfig)
     api: APIConfig = Field(default_factory=APIConfig)
+    legacy: LegacyConfig = Field(default_factory=LegacyConfig)
 
 
 def load_settings(config_path: Optional[str]) -> Settings:
@@ -114,4 +124,4 @@ def load_settings(config_path: Optional[str]) -> Settings:
     mongo = MongoConfig(**mongo_data)
     transfer = TransferConfig(**transfer_data)
 
-    return Settings(postgres=pg, mongo=mongo, transfer=transfer, api=APIConfig(**data.get("api", {})))
+    return Settings(postgres=pg, mongo=mongo, transfer=transfer, api=APIConfig(**data.get("api", {})), legacy=LegacyConfig(**data.get("legacy", {})))

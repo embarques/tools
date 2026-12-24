@@ -9,13 +9,11 @@ from pg2mongo.cli.context import resolve_verbose, verbose_option
 from pg2mongo.employee_import import import_employees, operations_cli, read_extract
 from pg2mongo.employee_mapping import resolve_company
 from pg2mongo.transfer.common import resolve_settings_from_ctx
+from pg2mongo.source_snapshot import legacy_input
 
 
 def employee_input(settings, input_path, dry_run):
-    input_path = input_path or settings.transfer.employee_extract
-    if not input_path:
-        raise click.ClickException("Supply --input or transfer.employee_extract (complete frozen Tenares JSON)")
-    path = Path(input_path).expanduser().resolve()
+    path = legacy_input(settings, "employee", input_path, settings.transfer.employee_extract)
     read_extract(path)
     operations_cli(settings)
     if not dry_run and not settings.transfer.employee_actor_uid.strip():

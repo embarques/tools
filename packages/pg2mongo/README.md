@@ -1,7 +1,7 @@
 
 # pg2mongo
 
-For a new company, follow [MIGRATION.md](MIGRATION.md), the single end-to-end operator guide.
+For a new company, follow [MIGRATION.md](MIGRATION.md), the single end-to-end operator guide. Normal imports automatically capture private source snapshots from the configured legacy API and PostgreSQL; manual extracts are optional overrides.
 The existing transfer scope is not a complete accounting migration. Run
 `audit-source`, `check-target --setup-only`, and the final administrator check.
 
@@ -230,9 +230,9 @@ If `db.toml` is in the current directory or user home, `-c` is optional. Otherwi
 
 Run every entity in dependency order:
 
-**predefined-route → invoice-description → branch → employee → user → customer → container → delivery → income-statement → invoice → pickup → user-activity**
+**branch → city → user → employee → predefined-route → invoice-description → customer → container → delivery → income-statement → invoice → pickup → user-activity**
 
-Configure and preview the [Tenares employee migration](docs/migrations/employees.md) first. The full import requires a frozen employee extract, the target company ID, a prepared audit user, and the API operations CLI.
+Configure the legacy API and target company in db.toml. The full import requires a prepared audit user, the Go operations CLI and tenant ID token. Source files are captured automatically; optional frozen file overrides are supported.
 
 #### Examples
 
@@ -279,9 +279,9 @@ before running the dependent imports.
 | customer | Complete frozen Tenares customer extract; duplicate review and durable legacy aliases (no date or limit filter) |
 | container | Complete frozen Tenares container extract; ID and sequence review (no date or limit filter) |
 | pickup | Frozen open backlog (optional completed history and independent pickup dates) |
-| user-activity | Frozen ordered activity export; API-owned import after users |
+| user-activity | Automatically captured PostgreSQL date window; API-owned import after users (optional file override) |
 | invoice, income-statement | Uses `--start-date` / `--end-date` (same as individual commands) |
-| delivery | Maps date range to `--start-year` / `--end-year` |
+| delivery | Imports historical delivery dependencies through the end date |
 
 If an entity fails, the batch stops immediately and exits nonzero; dependent entities do not run. Each entity header shows step position (e.g. `Transfer: invoice (6/8)`); invoice shows a total count and progress bar.
 
@@ -584,8 +584,7 @@ pg2mongo -c db.toml transfer user-activity --dry-run
 pg2mongo -c db.toml transfer user-activity --approve-anomalies
 ```
 
-Only approve reviewed anomalies. A full transfer uses the separately configured
-activity export; use `--approve-activity-anomalies` after review if needed.
+Only approve reviewed anomalies. A full transfer captures activity from PostgreSQL for the requested dates unless an explicit frozen input is supplied; use `--approve-activity-anomalies` after review if needed.
 
 ### Predefined route catalog
 

@@ -8,13 +8,11 @@ from pg2mongo.employee_import import read_extract
 from pg2mongo.employee_mapping import resolve_company
 from pg2mongo.predefined_route_import import PredefinedRouteAPI, import_predefined_routes
 from pg2mongo.transfer.common import resolve_settings_from_ctx
+from pg2mongo.source_snapshot import legacy_input
 
 
 def predefined_route_input(settings, input_path):
-    value = input_path or settings.transfer.predefined_route_extract
-    if not value:
-        raise ValueError("Supply --input or transfer.predefined_route_extract (complete frozen Tenares routes JSON)")
-    path = Path(value).expanduser().resolve()
+    path = legacy_input(settings, "predefined_route", input_path, settings.transfer.predefined_route_extract)
     read_extract(path, label="predefined route")
     return path
 

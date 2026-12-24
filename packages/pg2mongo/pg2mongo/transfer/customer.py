@@ -7,13 +7,11 @@ from pg2mongo.cli.context import resolve_verbose, verbose_option
 from pg2mongo.customer_import import import_customers, read_customer_extract
 from pg2mongo.employee_mapping import resolve_company
 from pg2mongo.transfer.common import resolve_settings_from_ctx
+from pg2mongo.source_snapshot import legacy_input
 
 
 def customer_input(settings, input_path):
-    input_path = input_path or settings.transfer.customer_extract
-    if not input_path:
-        raise click.ClickException("Supply --input or transfer.customer_extract (complete frozen Tenares customer JSON)")
-    path = Path(input_path).expanduser().resolve()
+    path = legacy_input(settings, "customer", input_path, settings.transfer.customer_extract)
     read_customer_extract(path)
     return path
 

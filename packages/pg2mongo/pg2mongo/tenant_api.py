@@ -32,9 +32,9 @@ class TenantAPI:
             raise ValueError("Set api.base_url to the trusted HTTPS EMSYS API URL including /v1")
         if not parts.path.endswith("/v1"):
             raise ValueError("api.base_url must end in /v1")
-        token = os.environ.get("EMSYS_API_TOKEN", "").strip()
+        token = os.environ.get("EMSYS_API_TOKEN", "").strip() or settings.api.access_token.get_secret_value().strip()
         if not token:
-            raise ValueError("Set EMSYS_API_TOKEN to an authorized tenant bearer token")
+            raise ValueError("Set api.access_token in private db.toml or EMSYS_API_TOKEN to an authorized tenant bearer token")
         return cls(url, company_id, token)
 
     def request(self, method, item_id=None, payload=None):

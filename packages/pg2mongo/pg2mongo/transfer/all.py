@@ -23,33 +23,8 @@ from pg2mongo.transfer.pickup import pickup_cmd, pickup_input
 from pg2mongo.transfer.predefined_route import predefined_route_cmd, predefined_route_input
 from pg2mongo.predefined_route_import import PredefinedRouteAPI
 from pg2mongo.transfer.user import user_cmd
+from pg2mongo.transfer.tables import tables_cmd
 from pg2mongo.transfer.user_activity import user_activity_cmd, activity_input
-
-
-def _year_from_date(date_str: str) -> int:
-    return parse_user_date(date_str).year
-
-
-def _delivery_year_range(
-    start_date: Optional[str],
-    end_date: Optional[str],
-) -> tuple[int, Optional[int]]:
-    """Map CLI dates to delivery's year-based filter."""
-    now_year = datetime.now(timezone.utc).year
-
-    if start_date:
-        start_year = _year_from_date(start_date)
-    else:
-        start_year = 2022
-
-    if end_date:
-        end_year = _year_from_date(end_date)
-    elif start_date:
-        end_year = now_year
-    else:
-        end_year = None
-
-    return start_year, end_year
 
 
 def _limit_for_optional(limit: int) -> Optional[int]:
@@ -73,6 +48,9 @@ def _build_invoke_kwargs(
     if entity in {"employee", "invoice-description", "customer", "container", "pickup", "user-activity", "predefined-route"}:
         return {**base}
 
+    if entity == "city":
+        return {"tables": "city", "limit": optional_limit, **base}
+
     if entity in {"branch", "user"}:
         return {"limit": optional_limit, **base}
 
@@ -85,26 +63,21 @@ def _build_invoke_kwargs(
         }
 
     if entity == "delivery":
-        start_year, end_year = _delivery_year_range(start_date, end_date)
-        kwargs: dict[str, Any] = {
-            "start_year": start_year,
-            "limit": optional_limit,
-            **base,
-        }
-        if end_year is not None:
-            kwargs["end_year"] = end_year
-        return kwargs
+        # Prior deliveries may be referenced by invoices in the requested window.
+        return {"start_date": "1900-01-01", "end_date": end_date,
+                "limit": optional_limit, **base}
 
     raise ValueError(f"Unknown entity: {entity}")
 
 
 # Reference data first, then entities that depend on them.
 TRANSFER_STEPS: list[tuple[str, click.Command]] = [
+    ("branch", branch_cmd),
+    ("city", tables_cmd),
+    ("user", user_cmd),
+    ("employee", employee_cmd),
     ("predefined-route", predefined_route_cmd),
     ("invoice-description", invoice_description_cmd),
-    ("branch", branch_cmd),
-    ("employee", employee_cmd),
-    ("user", user_cmd),
     ("customer", customer_cmd),
     ("container", container_cmd),
     ("delivery", delivery_cmd),
@@ -154,7 +127,7 @@ TRANSFER_STEPS: list[tuple[str, click.Command]] = [
     "--limit",
     type=int,
     default=0,
-    help="Limit records per entity except complete frozen extracts (0 = no limit).",
+    help="Limit records per entity except complete source snapshots (0 = no limit).",
 )
 @verbose_option
 @click.pass_context
@@ -191,19 +164,28 @@ def all_cmd(
     Transfer all entities from Postgres to MongoDB in dependency order.
 
     Date-based entities (invoice, income-statement) use the same
-    start/end date window as individual transfer commands. Deliveries map the
-    date range to start/end years. Branches run a full sync; employees, customers, containers, predefined routes and invoice descriptions use complete frozen extracts. Pickups use the complete open backlog unless given explicit pickup dates or completed scope.
+    start/end date window as individual transfer commands. Prior deliveries through the
+    cutoff are included for dependencies. Master data is complete; legacy API
+    snapshots are captured automatically. Pickups use the complete open backlog
+    unless explicitly scoped.
     Users are insert-only (existing Mongo users are not updated or deleted).
-    User Activity uses the complete frozen export after Users; its export dates are independent.
+    User Activity uses the same date window (or an explicitly supplied frozen input).
     """
     verbose = resolve_verbose(ctx, verbose)
     failed: list[str] = []
     if not dry_run and any(name == "invoice" for name, _ in TRANSFER_STEPS) and not approve_invoice_scope:
         raise click.UsageError("Review the historical invoice scope, then pass --approve-invoice-scope")
+    if start_date and not end_date:
+        end_date = datetime.now(timezone.utc).date().isoformat()
+    if start_date and end_date and parse_user_date(start_date) > parse_user_date(end_date):
+        raise click.UsageError("Start date must precede end date")
     # Fail before running any writes if contract prerequisites are absent.
     if any(name in {"employee", "invoice-description", "customer", "container", "pickup", "user-activity", "predefined-route"} for name, _ in TRANSFER_STEPS):
         settings = resolve_settings_from_ctx(ctx, verbose=verbose)
         try:
+            click.echo(f"Preparing migration sources for {settings.mongo.db}")
+            with connect_mongo(settings, verbose=verbose) as client:
+                company_id = resolve_company(client, settings)
             if any(name == "predefined-route" for name, _ in TRANSFER_STEPS):
                 route_input_path = str(predefined_route_input(settings, route_input_path))
             if any(name == "employee" for name, _ in TRANSFER_STEPS):
@@ -215,11 +197,11 @@ def all_cmd(
             if any(name == "container" for name, _ in TRANSFER_STEPS):
                 container_input_path = str(container_input(settings, container_input_path))
             if any(name == "pickup" for name, _ in TRANSFER_STEPS):
-                pickup_input_path = str(pickup_input(settings, pickup_input_path))
+                pickup_input_path = str(pickup_input(settings, pickup_input_path, include_completed=include_completed_pickups))
             if any(name == "user-activity" for name, _ in TRANSFER_STEPS):
-                activity_input_path = str(activity_input(settings, activity_input_path))
-            with connect_mongo(settings, verbose=verbose) as client:
-                company_id = resolve_company(client, settings)
+                activity_input_path = str(activity_input(settings, activity_input_path,
+                    start_date=None if activity_input_path else start_date,
+                    end_date=None if activity_input_path else end_date, verbose=verbose))
             if any(name == "invoice-description" for name, _ in TRANSFER_STEPS):
                 InvoiceDescriptionAPI.from_settings(settings, company_id)
             if any(name == "predefined-route" for name, _ in TRANSFER_STEPS):
@@ -233,8 +215,9 @@ def all_cmd(
             f"  Date window: start={start_date or '(auto)'} end={end_date or '(today)'}",
             fg="cyan",
         )
+    click.echo("  Master data: complete; deliveries: through cutoff; pickups: open backlog unless explicitly scoped")
     if dry_run:
-        click.secho("  Mode: dry-run", fg="yellow")
+        click.secho("  Mode: dry-run (dependent records must already exist in the target)", fg="yellow")
     if limit:
         click.secho(f"  Limit: {limit} records per entity", fg="cyan")
     if verbose:

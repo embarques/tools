@@ -7,13 +7,11 @@ from pg2mongo.cli.context import resolve_verbose, verbose_option
 from pg2mongo.container_import import import_containers, read_container_extract
 from pg2mongo.employee_mapping import resolve_company
 from pg2mongo.transfer.common import resolve_settings_from_ctx
+from pg2mongo.source_snapshot import legacy_input
 
 
 def container_input(settings, input_path):
-    value = input_path or settings.transfer.container_extract
-    if not value:
-        raise click.ClickException("Supply --input or transfer.container_extract (complete frozen Tenares JSON)")
-    path = Path(value).expanduser().resolve()
+    path = legacy_input(settings, "container", input_path, settings.transfer.container_extract)
     read_container_extract(path)
     return path
 

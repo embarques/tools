@@ -1,4 +1,4 @@
-> Technical reference. For the complete operator workflow, use [MIGRATION.md](../../MIGRATION.md).
+> Technical reference. The normal CLI now manages source snapshots automatically (legacy API or PostgreSQL for activity). Manual exports below are optional overrides for a previously frozen source or recovery. Follow [MIGRATION.md](../../MIGRATION.md) for the standard migration.
 
 # Tenares container migration
 
