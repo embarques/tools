@@ -10,7 +10,7 @@ from pg2mongo.admin import ensure_business_indexes
 
 
 def test_digitizer_is_never_invented_as_supervisor():
-    doc = build_invoice_doc({'id': 1, 'user_id': 9, 'user.name': 'Digitizer'})
+    doc = build_invoice_doc({'id': 1, 'cost': 0, 'discount': 0, 'payment': 0, 'balance': 0, 'user_id': 9, 'user.name': 'Digitizer'})
     assert doc['createdBy']['_id'] == 9
     assert 'receivedBy' not in doc and 'supervisor' not in doc
 
@@ -119,22 +119,27 @@ def test_journal_state_is_initial_only_and_bank_approvals_are_not_invented():
 
 
 def test_pickup_resync_keeps_existing_id_out_of_set():
-    from pg2mongo.transfer.pickup import _flush_pickup_batch
-    db, coll = MagicMock(), MagicMock()
-    coll.find_one.return_value = {'_id': 17}
+    from pg2mongo.pickup_import import write_pickup
     from datetime import datetime, timezone
     from bson import ObjectId
-    sender = ObjectId()
-    doc = {'oldID': 42, 'legacyPickupId': 42, 'completed': False,
-           'date': datetime(2020, 1, 1, tzinfo=timezone.utc), 'comments': [], 'receivers': [],
-           'branch': {'_id': 1}, 'sender': {'_id': sender, 'name': 'Sender'}}
-    db.__getitem__.side_effect = lambda name: MagicMock(find=MagicMock(return_value=MagicMock(__enter__=MagicMock(return_value=iter([{'_id': 1}] if name == 'branches' else [{'_id': sender}])))))
-    _flush_pickup_batch(db, coll, [doc], False, 1)
-    operation = coll.bulk_write.call_args.args[0][0]
-    assert operation._filter == {'$or': [{'legacyPickupId': 42}, {'oldID': 42}]}
-    assert '_id' not in operation._doc['$set']
-    assert operation._doc['$setOnInsert'] == {'_id': 17}
-    assert operation._doc['$set']['legacyPickupId'] == 42
+    db = MagicMock()
+    coll = db['pickups']
+    doc = {'legacyPickupId': 42, 'completed': False, 'purpose': 'Pickup',
+           'createdAt': datetime(2020, 1, 1, tzinfo=timezone.utc),
+           'comments': [], 'receivers': [], 'sender': {'_id': ObjectId()}}
+    coll.find.return_value = [{'_id': 17, 'legacyPickupId': 42}]
+    coll.find_one.return_value = {'_id': 17, **doc}
+    coll.update_one.return_value.matched_count = 1
+    session = object()
+    assert write_pickup(db, doc, {}, session=session) == (17, 'updated')
+    query, update = coll.update_one.call_args.args
+    assert query['_id'] == 17 and query['legacyPickupId'] == 42
+    assert '_id' not in update['$set'] and 'legacyPickupId' not in update['$set']
+    assert coll.update_one.call_args.kwargs['session'] is session
+    coll.update_one.reset_mock()
+    coll.find.return_value = [{'_id': 17, 'legacyPickupId': 42, 'completed': True}]
+    assert write_pickup(db, doc, {}, session=session) == (17, 'unchangedClosed')
+    coll.update_one.assert_not_called()
 
 
 def test_current_invoice_comment_storage_shape():

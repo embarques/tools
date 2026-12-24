@@ -2,23 +2,19 @@ from pg2mongo.builders.customer_build import build_customer_doc
 from pg2mongo.match_keys import customer_match_filter, invoice_match_filter, pickup_match_filter
 
 
-def test_customer_match_filter_uses_id_number_when_present():
+def test_customer_match_filter_uses_canonical_legacy_identity():
     doc = build_customer_doc(
         {
             "id": 99,
             "name": "Acme",
-            "cus_type": 0,
+            "c_type": 0, "account_bal": 0, "active": True,
             "id_number": "RNC-123",
             "phone1": "3055551000",
         }
     )
-    assert customer_match_filter(doc) == {
-        "name": "Acme",
-        "customerType": 1,
-        "IDNumber": "RNC-123",
-    }
-    # Resume metadata does not alter the natural-key helper contract.
-    assert doc["legacyCustomerId"] == doc["oldID"] == 99
+    assert customer_match_filter(doc) == {"legacyCustomerId": 99}
+    # Natural-key collisions must not override canonical identity.
+    assert doc["legacyCustomerId"] == 99 and "oldID" not in doc
 
 
 def test_invoice_match_filter():

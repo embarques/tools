@@ -44,14 +44,14 @@ def test_invoice_contract_enforces_totals_enums_and_customer_identity():
 
 
 def test_legacy_customer_maps_full_contact_without_inventing_ledger_balance():
-    doc = build_customer_doc({'id': 7, 'name': 'Customer', 'cus_type': 0,
+    doc = build_customer_doc({'id': 7, 'name': 'Customer', 'c_type': 0, 'account_bal': 12.5, 'active': True,
         'phone2': '3055550101', 'email': 'customer@example.test',
-        'address.address1': 'Main Street', 'address.apt': '2B'})
+        'address1': 'Main Street', 'apt': '2B'})
     validate_record('customer', doc)
     assert doc['phones'][0]['isPrimary'] is True
     assert doc['addresses'][0]['apartment'] == '2B'
     assert doc['receivers'] == []
-    assert 'address' not in doc and 'accountBalance' not in doc
+    assert 'address' not in doc and doc['accountBalance'] == 12.5
     assert doc['email'] == 'customer@example.test'
     assert 'branch' not in doc  # no fabricated zero branch reference
 
@@ -181,14 +181,20 @@ def test_models_only_check_does_not_require_admin_or_origin(monkeypatch):
 
 
 def test_customer_resync_preserves_api_receiver_links():
-    from pg2mongo.transfer.customer import _flush_customer_batch
-    collection = MagicMock()
-    doc = build_customer_doc({'id': 1, 'name': 'Customer'})
-    _flush_customer_batch(collection, [doc], False, 1)
-    operation = collection.bulk_write.call_args.args[0][0]
-    assert 'receivers' not in operation._doc['$set']
-    assert operation._doc['$setOnInsert']['receivers'] == []
-    assert operation._doc['$unset']['branch'] == ''
+    from pg2mongo.customer_import import apply_group
+    db = MagicMock()
+    collection, aliases = MagicMock(), MagicMock()
+    db.__getitem__.side_effect = {'customers': collection, 'legacy_customer_id_mappings': aliases}.__getitem__
+    collection.update_one.return_value.matched_count = 1
+    doc = build_customer_doc({'id': 1, 'name': 'Customer', 'c_type': 0, 'active': True, 'account_bal': 0})
+    oid = ObjectId()
+    entry = {'canonicalLegacyCustomerId': 1, 'legacyCustomerIds': [1]}
+    assert apply_group(db, 'tenant', entry, doc, {'_id': oid}, object()) == oid
+    query, update = collection.update_one.call_args.args
+    assert query['_id'] == oid
+    assert 'receivers' not in update['$set']
+    assert '_id' not in update['$set']
+    assert 'oldID' in update['$unset']
 
 
 def test_deliveries_are_imported_before_referencing_objects():
@@ -198,9 +204,10 @@ def test_deliveries_are_imported_before_referencing_objects():
 
 
 def test_optional_source_fields_are_selected_without_requiring_legacy_schema_changes():
-    from pg2mongo.transfer.customer import CUSTOMER_SELECT_SQL
     from pg2mongo.transfer.invoice import INVOICE_SELECT_SQL
-    from pg2mongo.transfer.pickup import PICKUP_SELECT_SQL
-    assert "to_jsonb(c)->>'email'" in CUSTOMER_SELECT_SQL
     assert "to_jsonb(v)->>'sender.id_number'" in INVOICE_SELECT_SQL
-    assert "to_jsonb(p)->>'receiver.address.zipcode'" in PICKUP_SELECT_SQL
+    doc = build_customer_doc({'id': 1, 'name': 'Customer', 'c_type': 0,
+                              'active': True, 'account_bal': 0})
+    assert doc['email'] == '' and doc['addresses'] == []
+    with pytest.raises(ValueError, match='account_bal'):
+        build_customer_doc({'id': 1, 'name': 'Customer', 'c_type': 0, 'active': True})

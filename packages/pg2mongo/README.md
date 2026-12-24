@@ -88,8 +88,11 @@ cp db.example.toml db.toml
 
 ### How it is loaded
 
-1. If you pass `-c /path/to/db.toml`, that file is used.
-2. Otherwise pg2mongo auto-discovers `db.toml` in the current directory or the pg2mongo project root.
+1. `./db.toml` — current working directory.
+2. `~/db.toml` — user home directory.
+3. `-c /path/to/db.toml` — explicit fallback if neither default exists.
+
+A different explicit path is rejected when a higher-priority file exists, so a migration cannot silently use the wrong database. Run from the intended configuration directory (or remove the conflicting default after reviewing it). Use `pg2mongo -v test-connection` to see the selected file and database names. The package/project directory is no longer searched implicitly.
 
 ```bash
 # Auto-discover db.toml (most common)
@@ -217,7 +220,7 @@ All transfers follow this pattern:
 pg2mongo [-c db.toml] [-v] transfer <entity> [options]
 ```
 
-If `db.toml` is in the current directory (or pg2mongo project root), `-c` is optional.
+If `db.toml` is in the current directory or user home, `-c` is optional. Otherwise pass `-c` with the fallback file.
 
 ### Entities
 
@@ -255,7 +258,7 @@ pg2mongo transfer all --approve-invoice-scope --start-date 2026-01-01 -v
 # Global verbose also works (must appear before subcommands)
 pg2mongo -v transfer all --approve-invoice-scope --start-date 2026-01-01
 
-# From another directory — pass config explicitly
+# From another directory with no default config — pass the fallback explicitly
 pg2mongo -c packages/pg2mongo/db.toml transfer all --approve-invoice-scope --start-date 2026-01-01
 ```
 
@@ -416,7 +419,7 @@ pg2mongo transfer delivery --start-year 2023 --end-year 2024 --limit 50 --dry-ru
 
 | Flag | Description |
 |------|-------------|
-| `-c / --config` | Path to `db.toml` (optional if auto-discovered) |
+| `-c / --config` | Fallback path to `db.toml` when neither default exists |
 | `-v / --verbose` | Additional debug output |
 | `--version` | Show version |
 | `-h / --help` | Show help |

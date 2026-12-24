@@ -49,7 +49,7 @@ def container_cmd(ctx, input_path, report_path, start_date, end_date, limit, dry
                                            report_path, dry_run=dry_run)
         click.echo(f"Containers: {result['counts']}; committed={result['committed']}")
         if result["blocked"]:
-            click.secho("Review findings block container writes.", fg="yellow")
+            raise click.ClickException("Review findings block container writes.")
         elif not dry_run:
             click.echo(f"After all dependent imports: emsys-cli db migrate --company {company_id}")
     except (ValueError, OSError) as exc:

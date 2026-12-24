@@ -45,6 +45,6 @@ def customer_cmd(ctx, input_path, report_path, start_date, end_date, limit, dry_
             result = import_customers(client[settings.mongo.db], company_id, path, report, dry_run=dry_run)
         click.echo(f"Customers: {result['counts']}; committed={result['committed']}")
         if result["blocked"]:
-            click.secho("Review findings block customer writes.", fg="yellow")
+            raise click.ClickException("Review findings block customer writes.")
     except (ValueError, OSError) as exc:
         raise click.ClickException(str(exc)) from exc

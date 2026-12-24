@@ -50,6 +50,6 @@ def pickup_cmd(ctx, input_path, report_path, include_completed, start_date, end_
                                     actor_uid=settings.transfer.pickup_actor_uid)
         click.echo(f"Pickups: {result['counts']}")
         if result["blocked"]:
-            click.secho("Review findings block pickup writes.", fg="yellow")
+            raise click.ClickException("Review findings block pickup writes.")
     except (ValueError, OSError) as exc:
         raise click.ClickException(str(exc)) from exc

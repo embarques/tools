@@ -41,10 +41,7 @@ def test_build_invoice_doc_uses_new_reference_shape():
 
     assert doc["branch"] == {"_id": 1, "code": "NYC"}
     assert doc["container"] == {"_id": 2, "name": "Container A"}
-    assert doc["receivedBy"] == {
-        "type": "employee", "_id": "5", "name": "Tasador",
-        "employee": {"_id": 5, "name": "Tasador"},
-    }
+    assert "receivedBy" not in doc
     assert doc["createdBy"] == {"_id": 9, "name": "tasador1"}
     assert doc["supervisor"] == {"_id": 5, "name": "Tasador"}
     assert "employee" not in doc
@@ -74,7 +71,8 @@ def test_build_invoice_doc_uses_new_reference_shape():
 def test_build_invoice_doc_normalizes_existing_country_code_phone():
     doc = build_invoice_doc(
         {
-            "id": 1002,
+            "id": 1002, "number": "INV-1002",
+            "cost": 0, "discount": 0, "payment": 0, "balance": 0,
             "sender.id": 11,
             "sender.cus_type": 0,
             "sender.phone1": "1 305 555 1000",

@@ -28,13 +28,13 @@ def test_build_container_doc_maps_legacy_postgres_columns():
 
     assert doc["_id"] == 1124
     assert doc["name"] == "99-23"
-    assert doc["booking"] == "7864197-A"
+    assert doc["bookingNumber"] == "7864197-A"
     assert doc["containerNumber"] == "SMLU-846026-8"
     assert doc["seal"] == "UL-512374-5"
     assert doc["sealNumber"] == "UL-512374-5"
-    assert doc["company"] == "SUBWAY LOGISTICS"
+    assert doc["transportCompany"] == "SUBWAY LOGISTICS"
     assert doc["cost"] == 0.0
     assert doc["departureDate"] == datetime(2023, 12, 5, tzinfo=timezone.utc)
-    assert doc["arrivalDate"] is None
-    assert doc["createdAt"] == created
-    assert doc["updatedAt"] == modified
+    assert "arrivalDate" not in doc
+    assert "createdAt" not in doc and "updatedAt" not in doc
+    assert "booking" not in doc and "company" not in doc

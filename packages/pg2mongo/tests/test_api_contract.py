@@ -49,13 +49,15 @@ def test_delivery_employee_dto_preserves_its_distinct_id_tag():
 
 
 def test_customer_address_identity_is_stable_and_snapshot_is_singular():
-    row = {'id': 25, 'address.address1': 'Main St'}
+    row = {'id': 25, 'address1': 'Main St', 'c_type': 1, 'active': True, 'account_bal': 0}
     a, b = build_customer_doc(row), build_customer_doc(row)
     assert isinstance(a['addresses'][0]['_id'], ObjectId)
     assert a['addresses'][0]['_id'] == b['addresses'][0]['_id']
     oid = ObjectId()
-    pickup = build_pickup_doc({'id': 1, 'receiver.id': 25,
-                               'receiver.address.address1': 'Main St'}, {25: oid})
+    pickup = build_pickup_doc({'id': 1, 'pickup_date': '2026-01-01', 'completed': False,
+                               'receiver_address_address1': 'Main St'}, branch={'_id': 1},
+                              sender={'_id': ObjectId(), 'name': 'Sender', 'customerType': 1},
+                              receiver={**a, '_id': oid})
     assert pickup['receivers'][0]['_id'] == oid
     assert pickup['receivers'][0]['address']['address1'] == 'Main St'
     assert 'addresses' not in pickup['receivers'][0]
@@ -71,17 +73,19 @@ def test_users_do_not_clear_api_managed_identity_and_role():
 def test_customer_resolution_is_batched_and_requires_unique_objectids():
     db = Mock()
     oid = ObjectId()
-    db.__getitem__ = Mock(return_value=Mock())
-    coll = db['customers']
+    coll, aliases = Mock(), Mock()
+    db.__getitem__ = Mock(side_effect={'customers': coll, 'legacy_customer_id_mappings': aliases}.__getitem__)
+    aliases.find.return_value = []
     coll.find.return_value = [{'_id': oid, 'legacyCustomerId': 7}]
     rows = [{'sender.id': 7}, {'receiver.id': 7}]
     assert customer_ids_for_rows(db, rows) == {7: oid}
     coll.find.assert_called_once()
+    aliases.find.assert_called_once()
     coll.find.return_value = []
     with pytest.raises(ValueError, match='unresolved'):
         customer_ids_for_rows(db, rows)
-    coll.find.return_value = [{'_id': oid, 'oldID': 7}, {'_id': ObjectId(), 'legacyCustomerId': 7}]
-    with pytest.raises(ValueError, match='Ambiguous'):
+    coll.find.return_value = [{'_id': oid, 'legacyCustomerId': 7}, {'_id': ObjectId(), 'legacyCustomerId': 7}]
+    with pytest.raises(ValueError, match='ambiguous'):
         customer_ids_for_rows(db, rows)
 
 
@@ -111,33 +115,36 @@ def test_unbalanced_journal_aborts_instead_of_importing_partial_ledger():
 
 def test_detail_reimport_preserves_ids_and_writes_both_barcode_locations(monkeypatch):
     from pg2mongo.builders import invoice_detail_build as details
+    from pg2mongo.invoice_identity import write_details
     from unittest.mock import MagicMock
     invoice_id, detail_id, barcode_id = ObjectId(), ObjectId(), ObjectId()
-    prior = {'_id': detail_id, 'legacyDetailId': 20,
-             'barcodes': [{'_id': 50, 'barcodeId': barcode_id}]}
+    item = details.build_invoice_detail_doc(20, {'description': 'Box', 'quantity': 2, 'price': 10, 'amount': 20, 'labels': 1})
+    piece = details.build_barcode_doc({'barcode.number': 'LBL-50', 'barcode.id': 50, 'barcode.status_id': 1, 'barcode.status_name': 'ALM-NY'})
+    item['barcodes'] = [piece]
+    prior = {'_id': detail_id, 'legacyDetailId': 20, 'invoice': {'_id': invoice_id},
+             'barcodes': [{**piece, 'barcodeId': barcode_id}]}
+    cat = {**piece, '_id': 99, 'barcodeId': barcode_id, 'invoice': {'_id': invoice_id}}
     db = MagicMock()
-    inv, line, labels, statuses = Mock(), Mock(), Mock(), MagicMock()
-    db.__getitem__.side_effect = {'invoices': inv, 'invoice_details': line, 'barcodes': labels, 'barcode_statuses': statuses}.__getitem__
-    client = MagicMock()
-    client.__getitem__.return_value = db
+    inv, line, labels = Mock(), Mock(), Mock()
+    db.__getitem__.side_effect = {'invoices': inv, 'invoice_details': line, 'barcodes': labels}.__getitem__
+    monkeypatch.setattr('pg2mongo.invoice_identity.validate_reference_batch', lambda *a, **kw: None)
     line.find.return_value = [prior]
-    statuses.find.return_value.__enter__.side_effect = lambda: iter([{'_id': 1}])
-    line.insert_many.side_effect = lambda docs, **kw: Mock(inserted_ids=[d['_id'] for d in docs])
-
-    def load(*args, **kwargs):
-        item = details.build_invoice_detail_doc(20, {'description': 'Box', 'quantity': 2, 'price': 10, 'amount': 20, 'labels': 1})
-        item['barcodes'] = [details.build_barcode_doc({'barcode.number': 'LBL-50', 'barcode.id': 50, 'barcode.status_id': 1, 'barcode.status_name': 'ALM-NY'})]
-        return [item]
-    monkeypatch.setattr(details, 'load_invoice_details', load)
+    labels.find.return_value = [cat]
+    labels.find_one.return_value = {'_id': 99}
+    inv.find_one.return_value = {'invoiceDetails': [{'_id': detail_id}]}
+    line.find_one.return_value = prior
     session = object()
     for _ in range(2):
-        refs = details.add_invoice_details(None, client, 'test', 1, invoice_id, session=session)
-        assert refs == [{'_id': detail_id}]
-        written = line.insert_many.call_args.args[0][0]
-        assert written['invoice'] == {'_id': invoice_id}
+        mapping = write_details(db, invoice_id, 'INV1', [item], session=session)
+        assert mapping['details'] == [{'legacyDetailId': 20, 'detailId': str(detail_id)}]
+        written = line.update_one.call_args.args[1]['$set']
+        assert written['invoice'] == {'_id': invoice_id, 'number': 'INV1'}
         assert written['barcodes'][0]['barcodeId'] == barcode_id
-        assert labels.insert_one.call_args.args[0]['invoice'] == {'_id': invoice_id}
-        assert labels.insert_one.call_args.kwargs['session'] is session
+        catalog = labels.replace_one.call_args.args[1]
+        assert catalog['invoice'] == written['invoice']
+        assert catalog['_id'] == 99 and written['barcodes'][0]['_id'] == 50
+        assert labels.replace_one.call_args.kwargs['session'] is session
+        assert mapping['barcodes'][0]['barcodeId'] == str(barcode_id)
         api.validate_document('detail', written)
 
 
@@ -177,16 +184,18 @@ def test_all_import_collection_names_exist_in_api():
             assert value in names, (key, value)
 
 
-def test_invalid_linked_details_do_not_delete_existing_data(monkeypatch):
-    from pg2mongo.builders import invoice_detail_build as details
+def test_invalid_linked_details_do_not_delete_existing_data():
+    from pg2mongo.builders.invoice_detail_build import build_barcode_doc
+    from pg2mongo.invoice_identity import write_details
     from unittest.mock import MagicMock
-    client = MagicMock()
-    line = client['test']['invoice_details']
-    line.find.return_value = []
-    monkeypatch.setattr(details, 'load_invoice_details', lambda *a, **kw: [
-        {'_id': ObjectId(), 'legacyDetailId': 1, 'barcodes': [{'number': 'missing-id'}]}
-    ])
-    with pytest.raises(ValueError, match='numeric source ID'):
-        details.add_invoice_details(None, client, 'test', 1, ObjectId(), session=object())
-    line.delete_many.assert_not_called()
-    client['test']['barcodes'].delete_many.assert_not_called()
+    db = MagicMock()
+    db['invoice_details'].find.return_value = []
+    db['barcodes'].find.return_value = []
+    with pytest.raises(ValueError, match='barcode source ID'):
+        build_barcode_doc({'barcode.number': 'missing-id'})
+    with pytest.raises(ValueError, match='Duplicate printed barcode'):
+        write_details(db, ObjectId(), 'INV1', [{'legacyDetailId': 1, 'barcodes': [
+            {'_id': 1, 'number': 'LABEL-1'}, {'_id': 2, 'number': 'label-1'}]}], session=object())
+    db['invoice_details'].delete_many.assert_not_called()
+    db['invoice_details'].update_one.assert_not_called()
+    db['barcodes'].replace_one.assert_not_called()
