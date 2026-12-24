@@ -1,256 +1,54 @@
-from __future__ import annotations
-
-from datetime import datetime, date, time, timezone
-from typing import Optional
+from pathlib import Path
 
 import click
-from pymongo import UpdateOne
 
-from pg2mongo.builders.container_build import build_container_doc
-from pg2mongo import collections as cols
-from pg2mongo.clients import connect_postgres, connect_mongo
+from pg2mongo.clients import connect_mongo, connect_postgres
 from pg2mongo.cli.context import resolve_verbose, verbose_option
-from pg2mongo.transfer.common import resolve_settings_from_ctx, close_connections_safe
-from pg2mongo.transfer.progress import TransferProgress
+from pg2mongo.container_import import import_containers, read_container_extract
+from pg2mongo.employee_mapping import resolve_company
+from pg2mongo.transfer.common import resolve_settings_from_ctx
+from pg2mongo.source_snapshot import legacy_input
 
 
-CONTAINER_SQL = """
-SELECT
-    id,
-    designation,
-    COALESCE(booking_number, '')   AS booking_number,
-    COALESCE(container_number, '') AS container_number,
-    COALESCE(broker, '')           AS broker,
-    COALESCE(trans_company, '')    AS trans_company,
-    cost,
-    departure_date,
-    arrival_date,
-    time_created,
-    time_modified
-FROM container
-WHERE time_modified BETWEEN SYMMETRIC %s AND %s
-ORDER BY id
-"""
-
-
-def _parse_cli_date(value: str) -> datetime:
-    """
-    Accepts:
-      - YYYY-MM-DD
-      - MM-DD-YYYY
-    Returns a UTC datetime at 00:00:00.
-    """
-    value = value.strip()
-    parts = value.split("-")
-    if len(parts[0]) == 4:
-        # YYYY-MM-DD
-        dt = datetime.strptime(value, "%Y-%m-%d")
-    else:
-        # MM-DD-YYYY
-        dt = datetime.strptime(value, "%m-%d-%Y")
-
-    return dt.replace(tzinfo=timezone.utc)
-
-
-def _default_start_datetime() -> datetime:
-    # Your global default start (same as we used in docs): 2022-01-01
-    return datetime(2022, 1, 1, tzinfo=timezone.utc)
-
-
-def _end_of_day(dt: datetime) -> datetime:
-    return datetime.combine(
-        dt.date(),
-        time(23, 59, 59, 999999, tzinfo=timezone.utc),
-    )
-
-
-def _determine_date_window_for_containers(
-    coll,
-    cli_start: Optional[str],
-    cli_end: Optional[str],
-    verbose: int,
-) -> tuple[datetime, datetime]:
-    """
-    Compute [start, end] window:
-
-    - If cli_start is provided, use that.
-    - Else, use last updatedAt from Mongo containers.
-    - If collection is empty, fall back to 2022-01-01.
-
-    - If cli_end is provided, use that (end-of-day).
-    - Else, use today (UTC) end-of-day.
-    """
-    # Start datetime
-    if cli_start:
-        start_dt = _parse_cli_date(cli_start)
-    else:
-        # Look up last updatedAt in Mongo
-        last_doc = (
-            coll.find({"updatedAt": {"$type": "date"}})
-            .sort("updatedAt", -1)
-            .limit(1)
-        )
-        last: Optional[datetime] = None
-        for doc in last_doc:
-            last = doc.get("updatedAt")
-            break
-
-        if last is not None and isinstance(last, (datetime, date)):
-            if isinstance(last, date) and not isinstance(last, datetime):
-                # convert date -> datetime
-                last = datetime.combine(last, time(0, 0, tzinfo=timezone.utc))
-            start_dt = last
-            if verbose:
-                click.secho(
-                    f"[containers] Using last Mongo updatedAt as start-date: {start_dt.isoformat()}",
-                    fg="cyan",
-                )
-        else:
-            start_dt = _default_start_datetime()
-            if verbose:
-                click.secho(
-                    f"[containers] No existing docs, using default start-date: {start_dt.date()}",
-                    fg="cyan",
-                )
-
-    # End datetime
-    if cli_end:
-        end_raw = _parse_cli_date(cli_end)
-        end_dt = _end_of_day(end_raw)
-    else:
-        now_utc = datetime.now(timezone.utc)
-        end_dt = _end_of_day(now_utc)
-
-    return start_dt, end_dt
+def container_input(settings, input_path):
+    path = legacy_input(settings, "container", input_path, settings.transfer.container_extract)
+    read_container_extract(path)
+    return path
 
 
 @click.command("container")
-@click.option(
-    "--start-date",
-    type=str,
-    default=None,
-    help="Start date (YYYY-MM-DD or MM-DD-YYYY). If omitted, uses last updatedAt in Mongo.",
-)
-@click.option(
-    "--end-date",
-    type=str,
-    default=None,
-    help="End date (YYYY-MM-DD or MM-DD-YYYY). Defaults to today (UTC).",
-)
-@click.option(
-    "--limit",
-    type=int,
-    default=None,
-    help="Limit number of records processed (for testing).",
-)
-@click.option(
-    "--dry-run",
-    is_flag=True,
-    help="Preview actions without writing to Mongo.",
-)
+@click.option("--input", "input_path", type=click.Path(dir_okay=False),
+              help="Complete frozen Tenares container extract.")
+@click.option("--report", "report_path", type=click.Path(dir_okay=False),
+              help="Private JSON identity and sequence review report.")
+@click.option("--start-date", hidden=True)
+@click.option("--end-date", hidden=True)
+@click.option("--limit", type=int, hidden=True)
+@click.option("--dry-run", is_flag=True, help="Review identity collisions and sequence evidence without writes.")
 @verbose_option
 @click.pass_context
-def container_cmd(
-    ctx: click.Context,
-    start_date: Optional[str],
-    end_date: Optional[str],
-    limit: Optional[int],
-    dry_run: bool,
-    verbose: bool,
-):
-    """
-    Transfer container records from Postgres → MongoDB (containers collection).
-    """
+def container_cmd(ctx, input_path, report_path, start_date, end_date, limit, dry_run, verbose):
+    """Import all containers, preserve IDs and reconcile historical sequence seeds."""
+    if start_date or end_date or limit not in (None, 0):
+        raise click.UsageError("Container cutover requires the complete frozen extract; date filters and --limit are not supported")
     verbose = resolve_verbose(ctx, verbose)
     settings = resolve_settings_from_ctx(ctx, verbose=verbose)
-
-    pg_conn = None
-    mongo_client = None
-
     try:
-        # 1) Connect to DBs (same style as invoice/pickup)
-        pg_conn = connect_postgres(settings, verbose=verbose)
-        mongo_client = connect_mongo(settings, verbose=verbose)
-
-        db = mongo_client[settings.mongo.db]
-        coll = db[cols.CONTAINERS]
-
-        # 2) Determine date window (uses updatedAt when start_date is None)
-        start_dt, end_dt = _determine_date_window_for_containers(
-            coll=coll,
-            cli_start=start_date,
-            cli_end=end_date,
-            verbose=verbose,
-        )
-
-        if verbose:
-            click.secho(
-                f"[containers] Date window: {start_dt.isoformat()} → {end_dt.isoformat()}",
-                fg="cyan",
-            )
-
-        # 3) Run query against Postgres
-        with pg_conn.cursor() as cur:
-            cur.execute(CONTAINER_SQL, (start_dt, end_dt))
-            rows = cur.fetchall()
-
-        total_rows = len(rows)
-        if total_rows == 0:
-            click.secho("[containers] No records found for given date range.", fg="yellow")
-            return
-
-        if limit is not None:
-            rows = rows[:limit]
-
-        progress = TransferProgress(
-            label="Containers",
-            total=total_rows,
-            limit=limit or 0,
-            verbose=verbose,
-        )
-        progress.announce()
-
-        # 4) Build bulk upsert operations
-        ops: list[UpdateOne] = []
-        with progress:
-            for row in rows:
-                doc = build_container_doc(row)
-                hint = f"id={doc.get('_id')} name={doc.get('name')}"
-                if progress.enabled(2):
-                    hint += f" containerNumber={doc.get('containerNumber', '')}"
-                progress.step(hint, emit=verbose)
-
-                if dry_run and progress.enabled(4):
-                    progress.secho(f"[container] doc={doc!r}", fg="white")
-
-                ops.append(
-                    UpdateOne(
-                        {"_id": doc["_id"]},
-                        {"$set": doc, "$unset": {"number": ""}},
-                        upsert=True,
-                    )
-                )
-
-        if dry_run:
-            click.secho(
-                f"[DRY-RUN] would upsert {len(ops)} documents into "
-                f"{cols.qualified(settings.mongo.db, cols.CONTAINERS)}",
-                fg="yellow",
-            )
-            return
-
-        # 5) Execute bulk_write
-        result = coll.bulk_write(ops, ordered=False)
-
-        click.secho(
-            (
-                f"[containers] Upsert complete → "
-                f"matched={result.matched_count}, "
-                f"modified={result.modified_count}, "
-                f"upserted={len(result.upserted_ids)}"
-            ),
-            fg="green",
-        )
-
-    finally:
-        close_connections_safe(pg_conn, mongo_client)
+        path = container_input(settings, input_path)
+        mode = "preview" if dry_run else "apply"
+        report_path = Path(report_path).expanduser().resolve() if report_path else path.with_suffix(f".{mode}.report.json")
+        if report_path == path:
+            raise ValueError("Report cannot overwrite the frozen extract")
+        click.echo(f"Container {mode} report: {report_path}")
+        with connect_mongo(settings, verbose=verbose) as client:
+            company_id = resolve_company(client, settings)
+            with connect_postgres(settings, verbose=verbose) as pg:
+                result = import_containers(client[settings.mongo.db], company_id, pg, path,
+                                           report_path, dry_run=dry_run)
+        click.echo(f"Containers: {result['counts']}; committed={result['committed']}")
+        if result["blocked"]:
+            raise click.ClickException("Review findings block container writes.")
+        elif not dry_run:
+            click.echo(f"After all dependent imports: emsys-cli db migrate --company {company_id}")
+    except (ValueError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc

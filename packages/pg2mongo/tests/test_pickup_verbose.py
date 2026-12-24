@@ -1,22 +1,25 @@
-from datetime import datetime, timezone
+from unittest.mock import MagicMock
+from click.testing import CliRunner
+from pg2mongo.transfer import pickup
 
-from pg2mongo.builders.pickup_build import format_pickup_verbose
 
+def test_pickup_summary_does_not_expose_customer_contacts(monkeypatch, tmp_path):
+    source = tmp_path / "source.json"
+    settings = MagicMock()
+    monkeypatch.setattr(pickup, "resolve_settings_from_ctx", lambda *a, **kw: settings)
+    monkeypatch.setattr(pickup, "pickup_input", lambda *a, **kw: source)
+    monkeypatch.setattr(pickup, "connect_mongo", lambda *a, **kw: MagicMock())
+    monkeypatch.setattr(pickup, "resolve_company", lambda *a: "tenant")
+    importer = MagicMock(return_value={"counts": {"planned": 1}, "blocked": False,
+                                      "rows": [{"name": "Maria Lopez", "phone": "+18095551234"}]})
+    monkeypatch.setattr(pickup, "import_pickups", importer)
+    result = CliRunner().invoke(pickup.pickup_cmd, ["--dry-run", "--verbose"])
+    assert result.exit_code == 0, result.output
+    assert "planned" in result.output and "report:" in result.output
+    assert "Maria Lopez" not in result.output and "+18095551234" not in result.output
+    assert importer.call_args.kwargs["dry_run"] is True
 
-def test_format_pickup_verbose_line():
-    doc = {
-        "_id": 42,
-        "oldID": 323128,
-        "date": datetime(2026, 3, 15, tzinfo=timezone.utc),
-        "sender": {
-            "name": "Maria Lopez",
-            "phones": [{"type": "mobile", "number": "809-555-1234", "isPrimary": True}],
-            "address": {"city": "Santiago"},
-        },
-    }
-    line = format_pickup_verbose(doc, action="new")
-    assert "new id=42" in line
-    assert "Maria Lopez" in line
-    assert "809-555-1234" in line
-    assert "Santiago" in line
-    assert "2026-03-15" in line
+    importer.return_value["blocked"] = True
+    blocked = CliRunner().invoke(pickup.pickup_cmd, ["--dry-run"])
+    assert blocked.exit_code != 0
+    assert "block pickup writes" in blocked.output

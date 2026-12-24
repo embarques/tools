@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pg2mongo.contract import validate_record
+
 from typing import Optional
 
 import click
@@ -107,19 +109,20 @@ def branch_cmd(
         with progress:
             for row in rows:
                 doc = build_branch_doc(row)
+                validate_record("branch", doc)
                 hint = f"id={doc.get('_id')} code={doc.get('code')} name={doc.get('name')}"
                 if progress.enabled(2):
                     hint += f" phones={len(doc.get('phones') or [])}"
                 progress.step(hint, emit=verbose)
 
-                if dry_run and progress.enabled(4):
+                if progress.enabled(4):
                     progress.secho(f"[branch] doc={doc!r}", fg="white")
 
                 ops.append(
                     UpdateOne(
                         {"_id": doc["_id"]},
                         {
-                            "$set": doc,
+                            "$set": {k: v for k, v in doc.items() if k != "_id"},
                             "$unset": {
                                 "phone1": "",
                                 "phone2": "",

@@ -1,321 +1,114 @@
-# invoice_detail_build.py
-#
-# Helpers to:
-#   - Load invoice details + barcodes from Postgres (vwinvoice_details_api)
-#   - Insert them into MongoDB (invoice_details collection)
-#   - Link them back to the parent invoice document (invoices.invoiceDetails)
+"""Authoritative historical invoice lines and piece snapshots."""
+from __future__ import annotations
 
-from datetime import datetime, timezone
-from typing import List, Dict, Any
+from datetime import datetime
+import json
 
-import click
-from bson.objectid import ObjectId
+from bson import ObjectId
 
-from pg2mongo import collections as cols
-from pg2mongo.utils import to_float, pg_row_to_dict
+from pg2mongo.money import amount
+from pg2mongo.utils import pg_row_to_dict, to_utc
 
 
-def _safe_int(value) -> int:
-    """
-    Convert value to int. Return 0 for None or invalid values.
-    This keeps the rest of the code simple and protects against
-    weird strings like 'id', 'barcode.gen_num', etc.
-    """
-    try:
-        if value is None:
-            return 0
-        return int(value)
-    except Exception:
-        return 0
+def source_id(value, field):
+    if type(value) is not int or not 0 < value <= 2**32 - 1:
+        raise ValueError(f"Invalid {field}: {value!r}")
+    return value
 
 
-# ----------------------------------------------------------------------
-#  BUILDERS
-# ----------------------------------------------------------------------
+def timestamp(value):
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value)
+    return to_utc(value)
 
 
-def build_invoice_detail_doc(detail_id: int, rec: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Build a clean invoice detail MongoDB document from a Postgres row dict.
-    """
-    now = datetime.now(timezone.utc)
+def source_timestamp(doc, row, source, target):
+    if row.get(source):
+        doc[target] = timestamp(row[source])
 
-    doc: Dict[str, Any] = {
-        "_id": ObjectId(),
-        "oldID": detail_id,
-        "name": rec.get("description"),
-        "quantity": rec.get("quantity"),
-        "labels": rec.get("labels"),
-        "price": to_float(rec.get("price")),
-        "total": to_float(rec.get("amount")),
-        "createdAt": now,
-        "updatedAt": now,
+
+def build_invoice_detail_doc(detail_id, rec):
+    for field in ("quantity", "labels", "price", "amount"):
+        if rec.get(field) is None:
+            raise ValueError(f"Detail {detail_id} missing {field}; reconcile the authoritative line")
+    labels = rec["labels"]
+    if type(labels) is not int or not 0 <= labels <= 255:
+        raise ValueError(f"Detail {detail_id} has invalid labels")
+    doc = {
+        "legacyDetailId": source_id(detail_id, "detail ID"),
+        "name": str(rec.get("description") or ""),
+        "description": str(rec.get("description") or ""),
+        "quantity": float(rec["quantity"]),
+        "labels": labels,
+        "price": amount(rec["price"]),
+        "total": amount(rec["amount"]),
         "barcodes": [],
     }
-
+    source_timestamp(doc, rec, "detail_created", "createdAt")
+    source_timestamp(doc, rec, "detail_updated", "updatedAt")
     return doc
 
 
-def build_barcode_doc(rec: Dict[str, Any]) -> Dict[str, Any] | None:
-    """
-    Build a clean barcode subdocument from a Postgres row dict.
-
-    Returns:
-        - dict when there is a valid barcode
-        - None when there is no real barcode (e.g. empty or header).
-    """
+def build_barcode_doc(rec):
     number = rec.get("barcode.number")
-
-    # Skip bogus/header barcode values
-    if not number or number == "barcode.number":
+    raw_id = rec.get("barcode.id") or rec.get("barcode.gen_num")
+    if not number:
+        if raw_id:
+            raise ValueError("Barcode source ID without printed number")
         return None
-
-    barcode: Dict[str, Any] = {
-        "number": number,
-    }
-
-    # gen_num / id → barcode _id (column name varies by Postgres view version)
-    gen_id = _safe_int(rec.get("barcode.gen_num") or rec.get("barcode.id"))
-    if gen_id > 0:
-        barcode["id"] = gen_id
-
-    # scanDate: only accept real datetime, not a literal string
-    scan_date = rec.get("barcode.scandate")
-    if isinstance(scan_date, datetime):
-        barcode["scanDate"] = scan_date
-
-    # status
-    status_id = _safe_int(rec.get("barcode.status_id"))
-    if status_id > 0:
-        barcode["status"] = {
-            "id": status_id,
-            "name": rec.get("barcode.status_name") or "",
-        }
-
-    # container
-    container_id = _safe_int(rec.get("barcode.container_id"))
-    if container_id > 0:
-        barcode["container"] = {
-            "id": container_id,
-            "name": rec.get("barcode.container_name") or "",
-        }
-
-    # delivery
-    delivery_id = _safe_int(rec.get("barcode.delivery_id"))
-    if delivery_id > 0:
-        barcode["delivery"] = {
-            "id": delivery_id,
-            "name": rec.get("barcode.delivery_name") or "",
-        }
-
+    if not isinstance(number, str) or not number.strip() or number == "barcode.number":
+        raise ValueError("Invalid printed barcode number")
+    barcode = {"_id": source_id(raw_id, "barcode source ID"), "number": number}
+    for prefix, id_field, name_field in (
+        ("status", "barcode.status_id", "barcode.status_name"),
+        ("container", "barcode.container_id", "barcode.container_name"),
+        ("delivery", "barcode.delivery_id", "barcode.delivery_name"),
+    ):
+        value, name = rec.get(id_field), str(rec.get(name_field) or "").strip()
+        if value or name:
+            barcode[prefix] = {}
+            if value:
+                barcode[prefix]["_id"] = source_id(value, f"barcode {prefix} ID")
+            if name:
+                barcode[prefix]["name"] = name
+    source_timestamp(barcode, rec, "barcode.scandate", "scanDate")
+    source_timestamp(barcode, rec, "barcode.time_created", "createdAt")
+    source_timestamp(barcode, rec, "barcode.time_modified", "updatedAt")
     return barcode
 
 
-# ----------------------------------------------------------------------
-#  LOAD FROM POSTGRES
-# ----------------------------------------------------------------------
+DETAIL_SQL = """
+SELECT id, quantity, labels, description, price, amount, invoice_id,
+       "barcode.number", "barcode.container_id", "barcode.container_name",
+       "barcode.delivery_id", "barcode.delivery_name", "barcode.status_id",
+       "barcode.status_name", "barcode.invoice_detail_id", "barcode.scandate",
+       "barcode.time_modified", "barcode.id",
+       COALESCE(to_jsonb(d)->>'time_created', to_jsonb(d)->>'created_at') AS detail_created,
+       COALESCE(to_jsonb(d)->>'time_modified', to_jsonb(d)->>'updated_at') AS detail_updated,
+       to_jsonb(d)->>'barcode.time_created' AS "barcode.time_created"
+FROM vwinvoice_details_api d
+WHERE invoice_id = %s
+ORDER BY id, "barcode.id", "barcode.number"
+"""
 
 
-def load_invoice_details(
-    pg_conn,
-    invoice_old_id: int,
-    verbose: bool = False,
-) -> List[Dict[str, Any]]:
-    """
-    Load invoice details + barcodes for a given invoice_old_id from Postgres.
-
-    Source:
-        vwinvoice_details_api
-
-    Each row may represent:
-        - one invoice detail line, and
-        - zero or one barcode attached to that detail.
-
-    We group by detail_id so the result is:
-        [
-          {
-            _id: ObjectId(...),
-            oldID: <detail_id>,
-            name: ...,
-            quantity: ...,
-            price: ...,
-            total: ...,
-            barcodes: [ {...}, {...}, ... ]
-          },
-          ...
-        ]
-    """
-
-    sql = """
-        SELECT
-            id,
-            quantity,
-            labels,
-            description,
-            price,
-            amount,
-            invoice_id,
-            "barcode.number",
-            "barcode.container_id",
-            "barcode.container_name",
-            "barcode.delivery_id",
-            "barcode.delivery_name",
-            "barcode.status_id",
-            "barcode.status_name",
-            "barcode.invoice_detail_id",
-            "barcode.scandate",
-            "barcode.time_modified",
-            "barcode.id"
-        FROM vwinvoice_details_api
-        WHERE invoice_id = %s
-        ORDER BY id;
-    """
-
-    if verbose:
-        click.secho(
-            f"[details] Loading invoice details for oldID={invoice_old_id}",
-            fg="cyan",
-        )
-
-    # Map detail_id -> detail doc so we can aggregate barcodes
-    details: Dict[int, Dict[str, Any]] = {}
-
-    # New cursor just for this query; col_names bound to this SELECT
+def load_invoice_details(pg_conn, invoice_old_id, verbose=False, *, digest=None):
+    """Group flattened authoritative lines, including lines with zero labels."""
+    details = {}
     with pg_conn.cursor() as cur:
-        cur.execute(sql, (invoice_old_id,))
-
-        # Column names so we can map row → dict
-        col_names = [desc[0] for desc in cur.description]
-
+        cur.execute(DETAIL_SQL, (invoice_old_id,))
         for row in cur:
-            rec = pg_row_to_dict(row, col_names)
-
-            # Convert id to int; header rows ("id") become 0 and are skipped
-            detail_id = _safe_int(rec.get("id"))
-
-            # If we can't get a valid numeric id, treat this row as junk/header
-            if detail_id == 0:
-                if verbose:
-                    click.secho(
-                        f"[details] Skipping row with invalid id={rec.get('id')!r}",
-                        fg="yellow",
-                    )
-                continue
-
-            # Create the base detail doc once per detail_id
-            if detail_id not in details:
-                details[detail_id] = build_invoice_detail_doc(detail_id, rec)
-
-            # Build barcode (optional) and append if valid
+            rec = pg_row_to_dict(row, [desc[0] for desc in cur.description])
+            if digest is not None:
+                digest.update(json.dumps(rec, sort_keys=True, default=str).encode() + b"\n")
+            detail_id = source_id(rec.get("id"), "detail ID")
+            doc = build_invoice_detail_doc(detail_id, rec)
+            prior = details.setdefault(detail_id, doc)
+            if {k: v for k, v in prior.items() if k != "barcodes"} != {k: v for k, v in doc.items() if k != "barcodes"}:
+                raise ValueError(f"Conflicting flattened records for detail {detail_id}")
             barcode = build_barcode_doc(rec)
             if barcode is not None:
-                details[detail_id]["barcodes"].append(barcode)
-
-    detail_list = list(details.values())
-
-    if verbose:
-        barcode_count = sum(len(d["barcodes"]) for d in detail_list)
-        click.secho(
-            f"[details] Loaded {len(detail_list)} detail(s) and "
-            f"{barcode_count} barcode(s) for oldID={invoice_old_id}",
-            fg="cyan",
-        )
-
-    return detail_list
-
-
-# ----------------------------------------------------------------------
-#  INSERT INTO MONGO & LINK TO INVOICE
-# ----------------------------------------------------------------------
-
-
-def add_invoice_details(
-    pg_conn,
-    mongo_client,
-    mongo_db_name: str,
-    invoice_old_id: int,
-    invoice_id: ObjectId,
-    session=None,
-    verbose: bool = False,
-) -> List[Dict[str, Any]]:
-    """
-    Add invoice details (and nested barcodes) for a single invoice into MongoDB.
-
-    Steps:
-      1. Load invoice details + barcodes from Postgres.
-      2. Attach invoice reference (Mongo id + oldID) to each detail.
-      3. Insert detail documents into invoice_details collection.
-      4. Update the invoice document with an array of detail references.
-
-    All Mongo writes accept an optional `session` so they can participate in
-    a transaction started at the invoice level.
-    """
-
-    db = mongo_client[mongo_db_name]
-    inv_collection = db[cols.INVOICES]
-    inv_details_collection = db[cols.INVOICE_DETAILS]
-
-    # 1) Load detail docs from Postgres
-    details = load_invoice_details(pg_conn, invoice_old_id, verbose=verbose)
-
-    # Remove previously synced details so re-runs replace rather than duplicate
-    inv_details_collection.delete_many(
-        {"$or": [{"invoice.id": invoice_id}, {"invoice._id": invoice_id}]},
-        session=session,
-    )
-
-    # If no details, still ensure invoice has an empty array
-    if not details:
-        if verbose:
-            click.secho(
-                f"[details] No details found for oldID={invoice_old_id}; "
-                f"setting {cols.INVOICES}.{cols.INVOICE_DETAILS_FIELD} = [].",
-                fg="yellow",
-            )
-
-        inv_collection.update_one(
-            {"_id": invoice_id},
-            {"$set": {cols.INVOICE_DETAILS_FIELD: []}},
-            session=session,
-        )
-        return []
-
-    # 2) Attach invoice reference to each detail
-    for d in details:
-        d["invoice"] = {
-            "id": invoice_id,
-            "oldID": invoice_old_id,
-        }
-
-    if verbose:
-        click.secho(
-            f"[details] Inserting {len(details)} detail(s) into "
-            f"{cols.qualified(mongo_db_name, cols.INVOICE_DETAILS)} for oldID={invoice_old_id}",
-            fg="blue",
-        )
-
-    # 3) Insert details into invoice_details collection
-    insert_result = inv_details_collection.insert_many(
-        details,
-        session=session,
-    )
-
-    # 4) Build reference list and update parent invoice
-    inv_details_refs: List[Dict[str, Any]] = [
-        {"id": str(oid)} for oid in insert_result.inserted_ids
-    ]
-
-    inv_collection.update_one(
-        {"_id": invoice_id},
-        {"$set": {cols.INVOICE_DETAILS_FIELD: inv_details_refs}},
-        session=session,
-    )
-
-    if verbose:
-        click.secho(
-            f"[details] Updated {cols.qualified(mongo_db_name, cols.INVOICES)} with "
-            f"{len(inv_details_refs)} {cols.INVOICE_DETAILS_FIELD} reference(s)",
-            fg="green",
-        )
-
-    return inv_details_refs
+                if rec.get("barcode.invoice_detail_id") != detail_id:
+                    raise ValueError(f"Barcode {barcode['number']} has incorrect detail join")
+                prior["barcodes"].append(barcode)
+    return list(details.values())

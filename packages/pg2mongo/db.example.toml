@@ -10,7 +10,9 @@ schema_name = "public"
 # Option A — Replica set (default below): URI without credentials;
 #           username and password are injected automatically.
 uri = "mongodb://mongo1:27017,mongo2:27017,mongo3:27017/?replicaSet=rs0&connectTimeoutMS=10000&authSource=admin&authMechanism=SCRAM-SHA-256"
-db = "clientdb"
+db = "target_tenant_db"
+company_id = "" # ObjectID from clientdb.companies
+registry_db = "clientdb"
 username = "your_mongo_user"
 password = "your_mongo_password"
 
@@ -22,5 +24,37 @@ password = "your_mongo_password"
 # username = ""
 # password = ""
 
+[legacy]
+# Frozen legacy API server root, without /api. Use the actual authorized session.
+base_url = "https://YOUR_LEGACY_HOST"
+# authorization = "Bearer YOUR_LEGACY_TOKEN" # Or the actual source Authorization header
+# cookie = "sessionid=YOUR_LEGACY_SESSION" # Only if the source uses cookies
+page_size = 100
+
 [transfer]
+# Private automatically managed source snapshots; choose a new directory for a new cutoff.
+snapshot_dir = "~/.pg2mongo/snapshots"
 upsert_key = "oldID"
+# Use the Go operations CLI built from emsys-api, not the standalone Rust CLI.
+employee_cli = "/usr/local/bin/emsys-cli"
+# employee_extract = "/restricted/path/employees.json"
+employee_actor_uid = "" # Existing tenant audit user UID
+
+# Set true only after reviewing any existing, unmapped target employees.
+employee_reconciled_existing = false
+
+# Complete Tenares extracts; use private paths.
+# user_activity_extract = "/restricted/path/user-activities" # Frozen numbered batches and manifest.json
+# predefined_route_extract = "/restricted/path/predefined-routes.json"
+# pickup_extract = "/restricted/path/pickups.json"
+pickup_actor_uid = "" # Optional verified tenant User UID for unresolved legacy creators
+# container_extract = "/restricted/path/containers.json"
+# customer_extract = "/restricted/path/customers.json"
+# invoice_description_extract = "/restricted/path/invoice-descriptions.json"
+# Optional: explicitly reviewed extra fee IDs and reasons.
+# invoice_description_exclusions = { "99" = "Reviewed surcharge concept" }
+
+[api]
+# Paste an authorized tenant Firebase ID token here or use EMSYS_API_TOKEN.
+# access_token = ""
+base_url = "https://YOUR_API_HOST/v1"

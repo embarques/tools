@@ -1,6 +1,11 @@
 from __future__ import annotations
 
-from datetime import datetime
+from pg2mongo.contract import validate_record
+from pg2mongo.references import validate_reference_batch
+from pg2mongo.employee_mapping import resolve_company, map_employee_rows
+
+from datetime import datetime, timezone, date
+from pg2mongo.dates import parse_user_date
 from typing import Optional
 
 import click
@@ -29,17 +34,19 @@ SELECT
     helper2_id,
     helper2_name
 FROM vwdelivery_api
-WHERE date_part('year', delivery_date) BETWEEN %s AND %s
+WHERE delivery_date::date BETWEEN %s AND %s
 ORDER BY id
 """
 
 
 @click.command("delivery")
+@click.option("--start-date", help="First delivery calendar date (YYYY-MM-DD).")
+@click.option("--end-date", help="Last delivery calendar date (inclusive).")
 @click.option(
     "--start-year",
     type=int,
-    default=2022,
-    help="Start year for deliveries (delivery_date year). Defaults to 2022.",
+    default=None,
+    help="Legacy year filter. Defaults to 2022 if no dates are supplied.",
 )
 @click.option(
     "--end-year",
@@ -62,19 +69,27 @@ ORDER BY id
 @click.pass_context
 def delivery_cmd(
     ctx: click.Context,
-    start_year: int,
+    start_year: Optional[int],
     end_year: Optional[int],
     limit: Optional[int],
     dry_run: bool,
     verbose: int,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
 ):
     """
     Transfer delivery records from Postgres → MongoDB (deliveries collection).
     """
     verbose = resolve_verbose(ctx, verbose)
 
-    if end_year is None:
-        end_year = datetime.utcnow().year
+    if (start_date or end_date) and (start_year is not None or end_year is not None):
+        raise click.UsageError("Choose date flags or year flags, not both")
+    start = parse_user_date(start_date).date() if start_date else date(start_year or 2022, 1, 1)
+    end = parse_user_date(end_date).date() if end_date else (
+        date(end_year, 12, 31) if end_year else datetime.now(timezone.utc).date()
+    )
+    if start > end:
+        raise click.UsageError("Delivery start date must precede end date")
 
     settings = resolve_settings_from_ctx(ctx, verbose=verbose)
 
@@ -86,28 +101,21 @@ def delivery_cmd(
         pg_conn = connect_postgres(settings, verbose=verbose)
         mongo_client = connect_mongo(settings, verbose=verbose)
 
+        company_id = resolve_company(mongo_client, settings)
         db = mongo_client[settings.mongo.db]
         coll = db[cols.DELIVERIES]
 
-        if verbose:
-            click.secho(
-                f"[deliveries] Year range: {start_year} → {end_year}",
-                fg="cyan",
-            )
-            click.secho(
-                f"[deliveries] Querying Postgres vwdelivery_api…",
-                fg="cyan",
-            )
+        click.echo(f"[deliveries] Reading PostgreSQL deliveries: {start} → {end}")
 
         # 2) Run query
         with pg_conn.cursor() as cur:
-            cur.execute(DELIVERY_SQL, (start_year, end_year))
+            cur.execute(DELIVERY_SQL, (start, end))
             rows = cur.fetchall()
 
         total_rows = len(rows)
         if total_rows == 0:
             click.secho(
-                "[deliveries] No delivery records found for given year range.",
+                "[deliveries] No delivery records found for selected date range.",
                 fg="yellow",
             )
             return
@@ -129,29 +137,48 @@ def delivery_cmd(
         )
         progress.announce()
 
+        rows = map_employee_rows(db, company_id, rows, ("employee_id", "helper1_id", "helper2_id"))
+
         # 3) Build bulk upsert operations
         ops: list[UpdateOne] = []
+        documents = []
         with progress:
             for row in rows:
                 doc = build_delivery_doc(row)
-                hint = f"id={doc.get('_id')} name={doc.get('name')}"
+                validate_record("delivery", doc)
+                documents.append(doc)
+                doc_id = doc["_id"]
+                set_doc = {k: v for k, v in doc.items() if k != "_id"}
+                hint = f"id={doc_id} name={doc.get('name')}"
                 if progress.enabled(2):
-                    employee = doc.get("employee") or {}
+                    employees = doc.get("employees") or []
+                    employee_names = ", ".join(
+                        e.get("name", "") for e in employees if e.get("name")
+                    )
                     container = doc.get("container") or {}
-                    hint += f" employee={employee.get('name', '')} container={container.get('name', '')}"
+                    hint += f" employees=[{employee_names}] container={container.get('name', '')}"
                 progress.step(hint, emit=verbose)
 
-                if dry_run and progress.enabled(4):
+                if progress.enabled(4):
                     progress.secho(f"[delivery] doc={doc!r}", fg="white")
 
                 ops.append(
                     UpdateOne(
-                        {"_id": doc["_id"]},
-                        {"$set": doc},
+                        {"_id": doc_id},
+                        {
+                            "$set": set_doc,
+                            "$unset": {
+                                "employee": "",
+                                "helper1": "",
+                                "helper2": "",
+                                **({"container": ""} if "container" not in doc else {}),
+                            },
+                        },
                         upsert=True,
                     )
                 )
 
+        validate_reference_batch(db, "delivery", documents)
         if dry_run:
             click.secho(
                 f"[DRY-RUN] would upsert {len(ops)} documents into "

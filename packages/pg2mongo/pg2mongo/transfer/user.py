@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+from pg2mongo.contract import validate_record
+from pg2mongo.references import validate_reference_batch
+
 from typing import Optional
 
 import click
 from pymongo import UpdateOne
 
-from pg2mongo.builders.user_build import build_user_doc
+from pg2mongo.builders.user_build import build_user_doc, user_insert_op
 from pg2mongo import collections as cols
 from pg2mongo.clients import connect_postgres, connect_mongo
 from pg2mongo.cli.context import resolve_verbose, verbose_option
@@ -17,14 +20,18 @@ USER_SQL = """
 SELECT
     u.id,
     u.username,
+    u.email,
+    u.is_active,
     u.first_name AS full_name,
     u.date_joined AS time_created,
     COALESCE(p.register_key, ''::character varying) AS register_key,
     COALESCE(p.temp_key, ''::character varying)     AS temp_key,
-    COALESCE(p.branch_id, 0)                        AS branch_id
+    COALESCE(p.branch_id, 0)                        AS branch_id,
+    COALESCE(b.name, '') AS branch_name
 FROM auth_user u
 LEFT JOIN user_profile p
     ON p.user_id = u."id"
+LEFT JOIN branch b ON b.id = p.branch_id
 ORDER BY u.id
 """
 
@@ -98,37 +105,24 @@ def user_cmd(
 
         # 3) Build bulk upsert operations
         ops: list[UpdateOne] = []
+        documents = []
         with progress:
             for row in rows:
                 doc = build_user_doc(row)
+                validate_record("user", doc)
+                documents.append(doc)
                 branch = doc.get("branch") or {}
-                hint = f"id={doc.get('_id')} userName={doc.get('userName')}"
+                hint = f"id={doc.get('_id')} userName={doc.get('name')}"
                 if progress.enabled(2):
                     hint += f" branch={branch.get('code', '')} active={doc.get('active')}"
                 progress.step(hint, emit=verbose)
 
-                if dry_run and progress.enabled(4):
+                if progress.enabled(4):
                     progress.secho(f"[user] doc={doc!r}", fg="white")
 
-                ops.append(
-                    UpdateOne(
-                        {"_id": doc["_id"]},
-                        {
-                            "$set": doc,
-                            "$unset": {
-                                "name": "",
-                                "password": "",
-                                "startTime": "",
-                                "endTime": "",
-                                "createdById": "",
-                                "accessCode": "",
-                                "type": "",
-                            },
-                        },
-                        upsert=True,
-                    )
-                )
+                ops.append(user_insert_op(doc))
 
+        validate_reference_batch(db, "user", documents)
         if dry_run:
             click.secho(
                 f"[DRY-RUN] would upsert {len(ops)} documents into "
