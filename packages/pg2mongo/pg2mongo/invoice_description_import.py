@@ -8,13 +8,13 @@ import math
 import re
 
 from pg2mongo.employee_import import read_extract, write_report
-from pg2mongo.tenant_api import TenantAPI
+from pg2mongo.local_catalog import LocalCatalog
 
 EXCLUSIONS = {22: "RECHARGE surcharge/fee", 27: "RECARGO surcharge/fee"}
 FEE_PATTERN = re.compile(r"\b(?:recharge|recargo|surcharge|fee|cargo adicional)\b", re.IGNORECASE)
 
 
-class InvoiceDescriptionAPI(TenantAPI):
+class InvoiceDescriptionAPI(LocalCatalog):
     resource = "invoice-descriptions"
 
     def get(self, item_id):

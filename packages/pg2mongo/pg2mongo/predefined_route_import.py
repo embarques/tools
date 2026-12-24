@@ -6,7 +6,7 @@ import hashlib
 import re
 
 from pg2mongo.employee_import import read_extract, write_report
-from pg2mongo.tenant_api import TenantAPI
+from pg2mongo.local_catalog import LocalCatalog
 
 
 # Reviewed initial Tenares map, not a substitute for the live-source extract.
@@ -73,7 +73,7 @@ def source_payload(row):
     return {"id": route_id, "name": name.strip(), "content": content}
 
 
-class PredefinedRouteAPI(TenantAPI):
+class PredefinedRouteAPI(LocalCatalog):
     resource = "predefined-routes"
 
     def get(self, route_id):
