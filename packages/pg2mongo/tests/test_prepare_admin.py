@@ -287,3 +287,29 @@ def test_prepare_reports_while_cli_is_running_and_stops_reporter(tmp_path, monke
     assert all("Administrator preparation still running" in message for message in messages)
     assert all("private" not in message for message in messages)
     assert len(threads) == 1 and not threads[0].is_alive()
+
+
+def test_tenant_migration_checks_helper_before_writes_and_uses_configured_target(config, monkeypatch):
+    from pg2mongo import container_import, employee_import
+
+    settings = load_settings(None)
+    monkeypatch.setattr(employee_import, "operations_cli", lambda s: "/usr/local/bin/emsys-ops")
+    command = Mock(side_effect=[
+        SimpleNamespace(returncode=0, stdout='{"embedded":true,"permissions":200,"roles":2}', stderr=""),
+        SimpleNamespace(returncode=0, stdout="", stderr=""),
+    ])
+    monkeypatch.setattr(module.subprocess, "run", command)
+    monkeypatch.setenv("MONGODB_URI", "mongodb://wrong-target")
+    container_import.migrate_tenant(settings, COMPANY)
+    assert command.call_args_list[0].args[0] == ["/usr/local/bin/emsys-ops", "db", "seed-catalog"]
+    assert command.call_args.args[0] == ["/usr/local/bin/emsys-ops", "db", "migrate", "--company", COMPANY]
+    assert command.call_args.kwargs["env"]["MONGODB_URI"] == settings.mongo.build_uri()
+    assert command.call_args.kwargs["env"]["MONGO_CLIENT_DATABASE"] == settings.mongo.registry_db
+    assert "cwd" not in command.call_args.kwargs
+
+    command.reset_mock(side_effect=True)
+    command.return_value = SimpleNamespace(returncode=1, stdout="", stderr="private")
+    with pytest.raises(ValueError, match="make install-ops"):
+        container_import.migrate_tenant(settings, COMPANY)
+    command.assert_called_once()
+    assert command.call_args.args[0][-1] == "seed-catalog"
