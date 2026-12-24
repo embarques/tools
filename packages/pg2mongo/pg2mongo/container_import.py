@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 
 from pymongo import UpdateOne
+from psycopg import sql
 
 from pg2mongo import collections as cols
 from pg2mongo.builders.container_build import (
@@ -19,17 +20,14 @@ from pg2mongo.employee_import import write_report
 
 # No time window or completed/void filters: old issued labels matter too.
 BARCODE_USAGE_SQL = """
-SELECT v.container_id, b.prefix, d."barcode.number" AS number
-FROM vwinvoice_details_api d
-JOIN invoice v ON v.id = d.invoice_id
-LEFT JOIN branch b ON b.id = v.branch_id
-WHERE v.container_id = ANY(%s)
-  AND d."barcode.number" IS NOT NULL
-  AND d."barcode.number" <> ''
+SELECT container_id, gen_num AS source_sequence, barcode AS number
+FROM {barcode}
+WHERE container_id = ANY(%s)
+  AND ((barcode IS NOT NULL AND barcode <> '') OR gen_num IS NOT NULL)
 """
 DELIVERY_USAGE_SQL = """
-SELECT container_id, delivery_number AS number
-FROM vwdelivery_api
+SELECT container_id, gen_num AS source_sequence, delivery_number AS number
+FROM {delivery}
 WHERE container_id = ANY(%s)
 """
 OBSOLETE_FIELDS = (
@@ -51,56 +49,101 @@ def read_container_extract(path):
     return rows
 
 
-def barcode_sequence(name, branch_prefix, number):
-    prefix, year = name.split("-")
-    if not prefix.isascii() or not prefix.isdigit() or branch_prefix is None:
-        return None
-    # Same prefix and minimum piece width as API createDetailBarcodes.
-    expected = f"{branch_prefix}{int(prefix):03d}{year}"
+def barcode_namespaces(documents, branch_prefixes):
+    namespaces = defaultdict(set)
+    for key, doc in documents.items():
+        prefix, year = doc["name"].split("-")
+        if prefix.isascii() and prefix.isdigit():
+            for branch in branch_prefixes:
+                namespaces[f"{branch}{int(prefix):03d}{year}"].add(key)
+    return namespaces
+
+
+def printed_sequence_owners(field, number, namespaces, namespace_lengths, delivery_names):
     number = str(number or "").strip()
-    if not number.startswith(expected):
-        return None
-    suffix = number[len(expected):]
-    if not re.fullmatch(r"[0-9]{4,5}", suffix):
-        return None
-    return sequence_value(int(suffix))
+    candidates = []
+    if field == "barcodeSequence":
+        for length in namespace_lengths:
+            owners = namespaces.get(number[:length])
+            suffix = number[length:]
+            if owners and re.fullmatch(r"[0-9]{4,5}", suffix):
+                try:
+                    sequence = sequence_value(int(suffix))
+                except ValueError:
+                    continue
+                candidates.extend((owner, sequence) for owner in owners)
+    else:
+        match = re.fullmatch(r"([0-9]+)-(.+)", number)
+        if match and match[2].casefold() in delivery_names:
+            try:
+                candidates.append((delivery_names[match[2].casefold()], sequence_value(int(match[1]))))
+            except ValueError:
+                pass
+    return candidates
 
 
-def delivery_sequence(name, number):
-    match = re.fullmatch(r"([0-9]+)-" + re.escape(name), str(number or "").strip(), re.IGNORECASE)
-    return sequence_value(int(match.group(1))) if match else None
+def record_sequence_evidence(usage, row, field, namespaces, namespace_lengths, delivery_names):
+    key = row["container_id"]
+    stats = usage[key][field]
+    stats["observedCount"] += 1
+    candidates = printed_sequence_owners(field, row.get("number"), namespaces, namespace_lengths, delivery_names)
+    stored = row.get("source_sequence")
+    if stored is not None:
+        try:
+            stored = sequence_value(stored)
+        except ValueError:
+            stats["invalidSourceSequenceCount"] += 1
+            return
+        stats["sourceSequenceCount"] += 1
+    elif not candidates:
+        stats["unrecognizedCount"] += 1
+        return
+    # gen_num is the per-container source sequence, never the global barcode or
+    # delivery row ID. Printed numbers also reserve their original namespaces
+    # when records have moved since printing, so neither counter can reuse them.
+    observed = [value for _, value in candidates]
+    if stored is not None:
+        observed.append(stored)
+    stats["observedMax"] = max(stats["observedMax"], *observed)
+    if not any(owner == key and (stored is None or value == stored) for owner, value in candidates):
+        stats["historicalFormatCount"] += 1
+    for owner, value in set(candidates):
+        if owner != key:
+            original = usage[owner][field]
+            original["observedMax"] = max(original["observedMax"], value)
+            original["namespaceReservedCount"] += 1
 
 
-def scan_usage(pg, documents):
-    """Observed maxima, never label counts or unrelated legacy row IDs."""
+def scan_usage(pg, documents, *, source_schema="public"):
+    """Read stored per-container sequences and reserve printed namespaces."""
     usage = defaultdict(lambda: {
-        field: {"observedMax": 0, "observedCount": 0, "unrecognizedCount": 0}
+        field: {"observedMax": 0, "observedCount": 0, "unrecognizedCount": 0,
+                "sourceSequenceCount": 0, "invalidSourceSequenceCount": 0,
+                "historicalFormatCount": 0, "namespaceReservedCount": 0}
         for field in SEQUENCE_FIELDS
     })
     if not documents:
         return usage
+    with pg.cursor() as cursor:
+        cursor.execute(sql.SQL("SELECT DISTINCT prefix FROM {} WHERE prefix IS NOT NULL AND prefix <> ''")
+                       .format(sql.Identifier(source_schema, "branch")))
+        prefixes = [row["prefix"] for row in cursor]
+    namespaces = barcode_namespaces(documents, prefixes)
+    lengths = sorted({len(value) for value in namespaces})
+    delivery_names = {doc["name"].casefold(): key for key, doc in documents.items()}
     ids = list(documents)
-    for field, sql in (("barcodeSequence", BARCODE_USAGE_SQL), ("deliverySequence", DELIVERY_USAGE_SQL)):
+    for field, query_text in (("barcodeSequence", BARCODE_USAGE_SQL), ("deliverySequence", DELIVERY_USAGE_SQL)):
+        query = sql.SQL(query_text).format(barcode=sql.Identifier(source_schema, "barcode"),
+                                           delivery=sql.Identifier(source_schema, "delivery"))
         with pg.cursor(name=f"pg2mongo_{field}_usage") as cursor:
-            cursor.execute(sql, (ids,))
+            cursor.itersize = 1000
+            cursor.execute(query, (ids,))
             for row in progress_items(cursor, label=f"Containers {field} source scan"):
-                key = row["container_id"]
-                stats = usage[key][field]
-                stats["observedCount"] += 1
-                name = documents[key]["name"]
-                try:
-                    value = (barcode_sequence(name, row["prefix"], row["number"])
-                             if field == "barcodeSequence" else delivery_sequence(name, row["number"]))
-                except ValueError:
-                    value = None
-                if value is None:
-                    stats["unrecognizedCount"] += 1
-                else:
-                    stats["observedMax"] = max(stats["observedMax"], value)
+                record_sequence_evidence(usage, row, field, namespaces, lengths, delivery_names)
     return usage
 
 
-def plan_containers(db, rows, pg, report):
+def plan_containers(db, rows, pg, report, *, source_schema="public"):
     documents = {}
     names = {}
     for row in progress_items(rows, label="Containers validation"):
@@ -136,7 +179,7 @@ def plan_containers(db, rows, pg, report):
                                          "reason": "Case-insensitive target designation collision"})
             target_names[name] = key
 
-    usage = scan_usage(pg, documents)
+    usage = scan_usage(pg, documents, source_schema=source_schema)
     plan = []
     for key, doc in progress_items(documents.items(), label="Containers sequence review"):
         target = targets.get(key)
@@ -162,6 +205,8 @@ def plan_containers(db, rows, pg, report):
                 continue
             if source_seed is not None and source_seed < stats["observedMax"]:
                 report["errors"].append({**entry, "reason": "Reviewed source seed below observed maximum", "field": field})
+            if stats["invalidSourceSequenceCount"]:
+                report["errors"].append({**entry, "reason": "Stored source sequence is outside the uint16 range", "field": field})
             if stats["unrecognizedCount"] and source_seed is None:
                 report["errors"].append({**entry, "reason": "Unrecognized issued numbers require a reviewed source high-water mark", "field": field})
             maxima[field] = max(existing, stats["observedMax"], source_seed or 0)
@@ -186,11 +231,13 @@ def container_operation(doc, target, sequences):
     return UpdateOne({"_id": key}, {"$set": fields, "$max": sequences, "$unset": unset}, upsert=True)
 
 
-def import_containers(db, company_id, pg, path, report_path, *, dry_run):
+def import_containers(db, company_id, pg, path, report_path, *, dry_run, source_schema="public"):
     rows = read_container_extract(path)
     report = {"companyId": company_id, "sourceCount": len(rows), "dryRun": dry_run,
               "rows": [], "errors": [], "missingBookingNumbers": [], "committed": 0}
-    plan = plan_containers(db, rows, pg, report)
+    pg.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+    pg.execute("SET LOCAL statement_timeout = '60s'")
+    plan = plan_containers(db, rows, pg, report, source_schema=source_schema)
     report["blocked"] = bool(report["errors"])
     report["counts"] = {"wouldInsert": sum(target is None for _, target, _ in plan),
                         "wouldUpdate": sum(target is not None for _, target, _ in plan),
