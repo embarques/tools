@@ -1,6 +1,8 @@
 """Tenares merchandise catalog migration through the EMSYS preserve-ID API."""
 from __future__ import annotations
 
+from pg2mongo.transfer.progress import progress_items
+
 from collections import Counter
 from difflib import SequenceMatcher
 import hashlib
@@ -86,7 +88,7 @@ def plan_import(rows, api, additional_exclusions):
               "sourceTotalCount": len(rows), "pageCoverageVerified": True,
               "identityMode": "preserveId", "rows": [], "errors": []}
     merchandise = []
-    for row in sorted(rows, key=lambda row: row["id"] if type(row.get("id")) is int else 0):
+    for row in progress_items(sorted(rows, key=lambda row: row["id"] if type(row.get("id")) is int else 0), label="Invoice descriptions validation"):
         raw_id = row.get("id")
         entry = {"id": raw_id if type(raw_id) is int else repr(raw_id), "status": "invalid", "errors": []}
         report["rows"].append(entry)
@@ -141,7 +143,7 @@ def import_invoice_descriptions(api, input_path, report_path, *, dry_run, exclus
     if dry_run:
         return report
 
-    for entry in report["rows"]:
+    for entry in progress_items(report["rows"], label="Invoice descriptions import"):
         if entry["status"] == "excluded":
             continue
         payload = {key: entry[key] for key in ("id", "name", "price")}

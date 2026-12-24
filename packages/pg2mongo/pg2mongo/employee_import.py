@@ -1,11 +1,16 @@
 """Validate a frozen Tenares extract and delegate all writes to EMSYS operations."""
 from __future__ import annotations
 
+from pg2mongo.transfer.progress import progress_items, TransferProgress
+
 from collections import Counter
 from datetime import date, datetime
 import hashlib
 import json
 import os
+import selectors
+from contextlib import ExitStack
+from time import monotonic
 from pathlib import Path
 import shutil
 import subprocess
@@ -99,7 +104,7 @@ def preview_report(db, company_id, rows):
     branches = {item["_id"]: item for item in db[cols.BRANCHES].find(
         {"_id": {"$in": list(BRANCH_CODES)}}, {"name": 1, "code": 1}
     )}
-    for row in rows:
+    for row in progress_items(rows, label="Employees validation"):
         legacy_id = row.get("id")
         entry = {"legacyEmployeeId": legacy_id, "status": "wouldCreate", "errors": []}
         errors = entry["errors"]
@@ -219,15 +224,81 @@ def operations_arguments(settings):
     return args
 
 
+def run_employee_process(args, env, total):
+    """Drain Rust's count events live; keep its final JSON and error output private."""
+    from pg2mongo.cli.context import get_verbosity
+    import click
+    context = click.get_current_context(silent=True)
+    verbosity = get_verbosity(context) if context is not None else 0
+    errors, error_size, pending = [], 0, b""
+    phase, progress = None, None
+    deadline = monotonic() + 330
+    with tempfile.TemporaryFile() as output, ExitStack() as display:
+        with subprocess.Popen(args, env=env, stdout=output, stderr=subprocess.PIPE) as process:
+            def consume(line):
+                nonlocal phase, progress, error_size
+                if line.startswith(b"EMSYS_PROGRESS employees "):
+                    parts = line.decode("ascii").split()
+                    if len(parts) != 5 or parts[2] not in {"validation", "import"}:
+                        raise ValueError("Invalid Rust employee progress event")
+                    current, expected = int(parts[3]), int(parts[4])
+                    if expected != total or not 0 <= current <= total:
+                        raise ValueError("Rust employee progress count differs from source")
+                    if phase != parts[2]:
+                        display.close()
+                        phase = parts[2]
+                        progress = TransferProgress(label=f"Employees Rust {phase}", total=total, verbose=verbosity)
+                        progress.announce()
+                        display.enter_context(progress)
+                    if current < progress.current:
+                        raise ValueError("Rust employee progress moved backwards")
+                    if current > progress.current:
+                        progress.step(amount=current - progress.current)
+                elif error_size < 65536:
+                    errors.append(line[:65536 - error_size].decode("utf-8", errors="replace"))
+                    error_size += len(errors[-1].encode("utf-8"))
+            try:
+                with selectors.DefaultSelector() as selector:
+                    selector.register(process.stderr, selectors.EVENT_READ)
+                    while selector.get_map():
+                        remaining = deadline - monotonic()
+                        if remaining <= 0:
+                            raise subprocess.TimeoutExpired(args, 330)
+                        for key, _ in selector.select(min(1.0, remaining)):
+                            chunk = os.read(key.fd, 65536)
+                            if not chunk:
+                                selector.unregister(key.fileobj)
+                                continue
+                            pending += chunk
+                            while b"\n" in pending:
+                                line, pending = pending.split(b"\n", 1)
+                                consume(line)
+                            if len(pending) > 65536:
+                                consume(pending[:65536])
+                                pending = b""
+                    if pending:
+                        consume(pending)
+                    process.wait(timeout=max(0.1, deadline - monotonic()))
+            except BaseException:
+                if process.poll() is None:
+                    process.kill()
+                process.wait()
+                raise
+            output.seek(0)
+            return subprocess.CompletedProcess(args, process.returncode,
+                output.read().decode("utf-8", errors="replace"), "\n".join(errors))
+
+
 def run_operations(settings, company_id, input_path, *, apply=False):
-    args = operations_arguments(settings) + ["db", "import-legacy-employees", "--company", company_id, "--input", str(input_path)]
+    args = operations_arguments(settings) + ["db", "import-legacy-employees", "--company", company_id, "--input", str(input_path), "--progress"]
     if apply:
         args.append("--apply")
         if settings.employee_actor_uid:
             args += ["--actor-uid", settings.employee_actor_uid]
     env = operations_environment(settings)
     uri = settings.mongo.build_uri()
-    result = subprocess.run(args, env=env, capture_output=True, text=True, check=False, timeout=330)
+    _, rows = read_extract(input_path)
+    result = run_employee_process(args, env, len(rows))
     try:
         payload = json.loads(result.stdout)
     except ValueError:

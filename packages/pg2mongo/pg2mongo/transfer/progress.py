@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from time import monotonic
 from typing import Optional
 
 import click
@@ -50,6 +51,7 @@ class TransferProgress:
         self.verbosity = int(verbose)
         self.verbose = self.verbosity > 0
         self.current = 0
+        self._last_render = 0.0
         self._target = self._effective_target()
         self._bar: click.progressbar | None = None
 
@@ -99,15 +101,15 @@ class TransferProgress:
         if self._bar is not None:
             self._bar.__exit__(exc_type, exc, tb)
             self._bar = None
-        elif self._target and self.current > 0 and not self.verbose:
-            sys.stderr.write("\n")
+        elif self.current > 0 and not self.verbose:
+            sys.stderr.write(f"\r{self.prefix()} {self.label}".ljust(96) + "\n")
             sys.stderr.flush()
 
-    def step(self, item_hint: str | None = None, *, emit: bool = True) -> None:
-        """Advance by one record and refresh the display."""
-        self.current += 1
+    def step(self, item_hint: str | None = None, *, emit: bool = True, amount: int = 1) -> None:
+        """Advance by completed records (or a completed batch) and refresh the display."""
+        self.current += amount
         if self._bar is not None:
-            self._bar.update(1)
+            self._bar.update(amount)
             return
 
         if not emit:
@@ -119,7 +121,8 @@ class TransferProgress:
 
         if self.verbose:
             click.secho(line, fg="white")
-        elif self._target:
+        elif monotonic() - self._last_render >= 0.1 or self.current == self._target:
+            self._last_render = monotonic()
             sys.stderr.write(f"\r{line.ljust(96)}")
             sys.stderr.flush()
 
@@ -136,3 +139,23 @@ class TransferProgress:
         if self._target is not None:
             return f"Processed {self.current:,}/{self._target:,}"
         return f"Processed {self.current:,}"
+
+
+def progress_items(items, *, label: str, total=None, weight=None):
+    """Report completed work using the same display as the table importers."""
+    from pg2mongo.cli.context import get_verbosity
+    context = click.get_current_context(silent=True)
+    if total is None:
+        try:
+            total = len(items)
+        except TypeError:
+            pass
+    progress = TransferProgress(label=label, total=total,
+                                verbose=get_verbosity(context) if context is not None else False)
+    progress.announce()
+    with progress:
+        for item in items:
+            yield item
+            # Advance after the caller completes the record or batch, so failed
+            # transactions never appear as completed imports.
+            progress.step(amount=weight(item) if weight else 1)

@@ -1,6 +1,8 @@
 """Frozen historical invoice preflight, private crosswalk, and atomic per-invoice apply."""
 from __future__ import annotations
 
+from pg2mongo.transfer.progress import progress_items
+
 from collections import defaultdict
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -179,7 +181,8 @@ def import_invoices(pg, db, company_id, start, end, report_path, select_sql, *,
                     raise ValueError("Selected journals reference absent source income statements")
             with pg.cursor(name="pg2mongo_invoice_headers") as cursor:
                 cursor.execute(select_sql, (start, end))
-                for row in cursor:
+                for row in progress_items(cursor, label="Invoices validation",
+                        total=min(limit, counts["eligibleInvoices"]) if limit else counts["eligibleInvoices"]):
                     if limit and counts["sourceHeaders"] >= limit:
                         break
                     counts["sourceHeaders"] += 1
@@ -297,7 +300,8 @@ def import_invoices(pg, db, company_id, start, end, report_path, select_sql, *,
             sync_income_statements_by_ids(pg, db.client, db.name, stmt_ids, verbose=verbose)
             plan.seek(0)
             with db.client.start_session() as session:
-                for entry, line in zip(report["invoices"], plan):
+                for entry, line in progress_items(zip(report["invoices"], plan),
+                        label="Invoices import", total=len(report["invoices"])):
                     record = json_util.loads(line)
                     crosswalk = session.with_transaction(lambda txn: apply_invoice(db, record, txn))
                     entry.update(crosswalk, status="committed")

@@ -100,7 +100,15 @@ From the importer directory, run:
 pg2mongo transfer all --start-date 2026-11-01 --end-date 2026-11-30
 ```
 
-Wait for the command to finish successfully. The CLI prints its progress and saves private reports automatically.
+Every transfer step shows progress. Validation and import have separate labels;
+record counts advance as rows complete, and bulk/activity counts advance after
+the corresponding batch succeeds. Scans without a known total show a processed
+count. The CLI saves private reports automatically.
+
+Rebuild the Rust CLI with `make install-cli` after updating it: tools consumes
+its live employee progress on stderr while keeping the final JSON report separate.
+An already-running migration keeps its loaded code; do not restart it merely to
+change the display. The new progress appears on the next invocation.
 
 ## 6. Start using the company
 

@@ -7,7 +7,7 @@ MAPPINGS = "legacy_customer_id_mappings"
 SOURCE_SYSTEM = "tenares"
 
 
-def resolve_customer_ids(db, ids, *, company_id=None, session=None):
+def resolve_customer_ids(db, ids, *, company_id=None, session=None, on_progress=None):
     ids = set(ids)
     found = {}
     ordered = sorted(ids)
@@ -42,6 +42,8 @@ def resolve_customer_ids(db, ids, *, company_id=None, session=None):
                 target = canonical.get(legacy)
             if target is not None:
                 found[legacy] = target
+        if on_progress:
+            on_progress(len(chunk))
     missing = ids - found.keys()
     if missing:
         raise ValueError(f"Import customers first; unresolved customer IDs: {sorted(missing)}")
