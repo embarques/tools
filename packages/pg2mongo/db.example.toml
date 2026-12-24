@@ -30,7 +30,7 @@ name = ""
 uid = ""
 email = ""
 # branch_id = 1
-# service_account = "/private/firebase-adminsdk.json"
+# Firebase Admin SDK credentials are configured on the API server.
 
 [legacy]
 # Frozen legacy API server root, without /api. Use the actual authorized session.
@@ -44,7 +44,8 @@ page_size = 100
 snapshot_dir = "~/.pg2mongo/snapshots"
 upsert_key = "oldID"
 # Use the Go operations CLI built from emsys-api, not the standalone Rust CLI.
-employee_cli = "/usr/local/bin/emsys-cli"
+employee_cli = "emsys-cli"
+# cli_env_file = "/private/emsys-cli.env"
 # employee_extract = "/restricted/path/employees.json"
 # employee_actor_uid = "" # Optional distinct audit actor; defaults to admin.uid
 
@@ -63,7 +64,13 @@ pickup_actor_uid = "" # Optional verified tenant User UID for unresolved legacy 
 # invoice_description_exclusions = { "99" = "Reviewed surcharge concept" }
 
 [api]
-# Paste an authorized tenant Firebase ID token here or use EMSYS_API_TOKEN.
-# access_token = ""
+# Configure one Firebase token for tools HTTP and Rust migration operations.
+# Required platform actions need exact emsysOperations grants; no auth login.
+access_token = ""
 base_url = "https://YOUR_API_HOST/v1"
-# project_dir = "/path/to/emsys-api" # Required if checkout cannot be discovered automatically.
+# No API checkout is required for Rust CLI operations.
+
+# Rust CLI migration setup: set transfer.employee_cli to the installed Rust binary
+# and optional transfer.cli_env_file to its private EMSYS_API_TOKEN environment file.
+# admin.service_account and api.project_dir are legacy settings; the Rust workflow
+# uses server-side Firebase credentials and the deployed api.base_url instead.

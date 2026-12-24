@@ -68,7 +68,7 @@ class MongoConfig(BaseModel):
 
 
 class APIConfig(BaseModel):
-    project_dir: str = ""  # EMSYS API source checkout for provisioning/seed assets.
+    project_dir: str = ""  # Legacy compatibility setting; Rust CLI operations use base_url.
     base_url: str = ""
     access_token: SecretStr = SecretStr("")
 
@@ -78,7 +78,7 @@ class AdminConfig(BaseModel):
     uid: str = ""
     email: str = ""
     branch_id: int | None = Field(default=None, ge=1, le=65535, strict=True)
-    service_account: str = ""  # Path to Firebase Admin SDK JSON, not its contents.
+    service_account: str = ""  # Legacy compatibility setting; administration credentials stay on the API host.
 
 
 class LegacyConfig(BaseModel):
@@ -99,7 +99,8 @@ class TransferConfig(BaseModel):
     customer_extract: str = ""
     employee_extract: str = ""
     employee_actor_uid: str = ""
-    employee_cli: str = "/usr/local/bin/emsys-cli"
+    employee_cli: str = "emsys-cli"
+    cli_env_file: str = ""
     employee_reconciled_existing: bool = False
     invoice_description_extract: str = ""
     invoice_description_exclusions: dict[int, str] = Field(default_factory=dict)
