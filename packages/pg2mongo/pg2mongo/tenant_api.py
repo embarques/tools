@@ -4,9 +4,29 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json
 import os
+from pathlib import Path
+
+from dotenv import dotenv_values, find_dotenv
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+def configured_api_token(settings):
+    """Share the configured Firebase token between tools HTTP and Rust operations."""
+    token = os.environ.get("EMSYS_API_TOKEN", "").strip() or settings.api.access_token.get_secret_value().strip()
+    if not token:
+        explicit = settings.transfer.cli_env_file.strip()
+        path = Path(explicit).expanduser() if explicit else find_dotenv(usecwd=True)
+        if explicit and not path.is_file():
+            raise ValueError("The configured transfer.cli_env_file does not exist")
+        if path:
+            token = (dotenv_values(path).get("EMSYS_API_TOKEN") or "").strip()
+    if not token:
+        raise ValueError("Set api.access_token in private db.toml or EMSYS_API_TOKEN in the environment/.env to a valid Firebase token; no auth login is required")
+    if not token.isascii() or any(char.isspace() or not char.isprintable() for char in token):
+        raise ValueError("Invalid api.access_token or EMSYS_API_TOKEN configuration")
+    return token
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -32,9 +52,7 @@ class TenantAPI:
             raise ValueError("Set api.base_url to the trusted HTTPS EMSYS API URL including /v1")
         if not parts.path.endswith("/v1"):
             raise ValueError("api.base_url must end in /v1")
-        token = os.environ.get("EMSYS_API_TOKEN", "").strip() or settings.api.access_token.get_secret_value().strip()
-        if not token:
-            raise ValueError("Set api.access_token in private db.toml or EMSYS_API_TOKEN to an authorized tenant bearer token")
+        token = configured_api_token(settings)
         return cls(url, company_id, token)
 
     def request(self, method, item_id=None, payload=None):

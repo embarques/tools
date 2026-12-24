@@ -181,7 +181,9 @@ def operations_environment(settings):
     base = settings.api.base_url.strip().rstrip("/")
     if not base:
         raise ValueError("Set api.base_url to the deployed EMSYS API for Rust CLI operations")
+    from pg2mongo.tenant_api import configured_api_token
     env["EMSYS_API_URL"] = base.removesuffix("/v1")
+    env["EMSYS_API_TOKEN"] = configured_api_token(settings)
     return env
 
 

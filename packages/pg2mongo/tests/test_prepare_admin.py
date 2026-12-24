@@ -9,6 +9,7 @@ from unittest.mock import Mock, MagicMock
 from bson import ObjectId
 from click.testing import CliRunner
 import pytest
+from pydantic import SecretStr
 
 from pg2mongo.cli.main import cli
 from pg2mongo.config import Settings, load_settings
@@ -45,6 +46,7 @@ branch_id = 7
 def test_admin_config_and_legacy_actor_override(config):
     settings = load_settings(None)
     settings.api.base_url = "https://api.example.test/v1"
+    settings.api.access_token = SecretStr("fixture-config-token")
     assert settings.admin.name == "Acme Admin"
     assert settings.admin.branch_id == 7
     assert settings.employee_actor_uid == "acme-uid"
@@ -102,6 +104,7 @@ def test_prepare_requires_complete_identity_before_connecting(config, monkeypatc
 def fake_target(config, tmp_path):
     settings = load_settings(None)
     settings.api.base_url = "https://api.example.test/v1"
+    settings.api.access_token = SecretStr("fixture-config-token")
     key = tmp_path / "firebase.json"
     key.touch()
     settings.admin.service_account = str(key)
@@ -147,6 +150,8 @@ def test_prepare_uses_exact_target_and_verified_api_command(fake_target, tmp_pat
     assert "FIREBASE_SERVICE_ACCOUNT_JSON" not in env
     assert "GOOGLE_APPLICATION_CREDENTIALS" not in env
     assert env["EMSYS_API_URL"] == settings.api.base_url.rstrip("/").removesuffix("/v1")
+    assert env["EMSYS_API_TOKEN"] == "fixture-config-token"
+    assert "fixture-config-token" not in repr(args)
     assert command.call_args.kwargs["cwd"] == Path.cwd()
     # A mismatched response cannot be reported as success.
     result["company"]["id"] = "other-tenant"
@@ -177,6 +182,7 @@ def test_employee_operations_guards_authenticated_actor_against_configured_admin
     from pg2mongo import employee_import
     settings = load_settings(None)
     settings.api.base_url = "https://api.example.test/v1"
+    settings.api.access_token = SecretStr("fixture-config-token")
     command = Mock(return_value=SimpleNamespace(returncode=0, stdout="{}", stderr=""))
     monkeypatch.setattr(employee_import.subprocess, "run", command)
     monkeypatch.setattr(employee_import, "operations_cli", lambda s: "/usr/local/bin/emsys-cli")
@@ -190,6 +196,7 @@ def test_operations_environment_does_not_require_api_checkout(config, monkeypatc
     from pg2mongo.employee_import import operations_environment
     settings = load_settings(None)
     settings.api.base_url = "https://api.example.test/v1"
+    settings.api.access_token = SecretStr("fixture-config-token")
     settings.api.project_dir = "/missing/retired-go-checkout"
     monkeypatch.setenv("MONGO_URI", "mongodb://wrong-host")
     monkeypatch.setenv("FIREBASE_SERVICE_ACCOUNT_JSON", "private-key-path")
@@ -204,6 +211,7 @@ def test_operations_environment_does_not_require_api_checkout(config, monkeypatc
 def test_prepare_result_reports_json_contamination_without_leaking_output(config):
     settings = load_settings(None)
     settings.api.base_url = "https://api.example.test/v1"
+    settings.api.access_token = SecretStr("fixture-config-token")
     output = '{"level":"info","message":"private-uri"}\n{"database":"acmedb"}'
     with pytest.raises(ValueError, match="stdout is not a single JSON object") as error:
         module.validate_prepare_result(output, COMPANY, "acmedb", settings.admin)
@@ -222,6 +230,7 @@ def test_prepare_result_reports_json_contamination_without_leaking_output(config
 def test_prepare_result_rejects_inconsistent_json_fields(config, path, value):
     settings = load_settings(None)
     settings.api.base_url = "https://api.example.test/v1"
+    settings.api.access_token = SecretStr("fixture-config-token")
     response = {"company": {"id": COMPANY}, "database": "acmedb", "firebaseLinked": True,
                 "administrator": {"uid": "acme-uid", "email": "admin@example.com", "branch": {"id": 7}}}
     module.validate_prepare_result(json.dumps(response), COMPANY, "acmedb", settings.admin)

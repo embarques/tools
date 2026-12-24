@@ -11,8 +11,10 @@ From **emsys-cli** (the separate Rust repository):
 git switch dev
 git pull --ff-only
 make install-cli
-export PATH="/opt/emsys/bin:$PATH"
 ```
+
+The Make target installs `/usr/local/bin/emsys-cli`, matching the old Go location.
+Existing `PREFIX`, `BINDIR`, and `SUDO` overrides remain available.
 
 From **tools/packages/pg2mongo**:
 
@@ -30,10 +32,17 @@ The importer rejects the retired executable before invoking migration work.
 
 ## 2. Create the company
 
-Using the Rust CLI's target environment (`EMSYS_API_URL`, `FIREBASE_WEB_API_KEY`, `FIREBASE_PROJECT_ID`):
+Configure the target API and Firebase operator ID token in a private `.env` (or
+export them in your shell). There is no separate CLI login or saved session:
+
+```dotenv
+EMSYS_API_URL=https://YOUR_TARGET_API_HOST/v1
+EMSYS_API_TOKEN=YOUR_FIREBASE_OPERATOR_ID_TOKEN
+```
+
+Then run:
 
 ```bash
-emsys-cli auth login
 emsys-cli db ping
 emsys-cli tenant create --name "COMPANY_NAME" --db-name COMPANY_DB
 ```
@@ -66,17 +75,23 @@ base_url = "https://YOUR_LEGACY_API_HOST"
 
 [api]
 base_url = "https://YOUR_TARGET_API_HOST/v1"
-# access_token = "FIREBASE_ID_TOKEN"
+access_token = "YOUR_FIREBASE_OPERATOR_ID_TOKEN"
 ```
 
 Use the actual imported branch ID and URLs. Keep db.toml private. Firebase Admin SDK
 credentials belong only on the deployed API host. No API checkout is needed.
 In `[transfer]`, set `employee_cli = "emsys-cli"` (or the installed Rust path).
-Optionally set `cli_env_file = "/private/emsys-cli.env"` for the Rust Firebase
-configuration. Sign in with `emsys-cli --env /private/emsys-cli.env auth login`
-when using that file. `api.base_url` selects the API used by migration subprocesses,
-even if the environment file contains a different URL. `api.access_token` is for
-pg2mongo's own API requests; Rust refreshes its separately saved Firebase session.
+The same configured Firebase token authenticates tools' own HTTP requests and all
+Rust migration subprocesses. Precedence is a nonempty exported `EMSYS_API_TOKEN`,
+then `api.access_token` in db.toml, then `transfer.cli_env_file` or automatically
+found `.env`. Set the optional `cli_env_file = "/private/emsys-cli.env"` only when
+you already keep the token in a separate private environment file. No additional
+file is required. `api.base_url` selects the subprocess API even if the file names
+another URL. Tokens are passed through environment only, never argv or reports.
+The Rust migration path does not need Firebase client keys/project ID or a saved
+refresh token. Missing credentials stop before requests; for HTTP 401 replace the
+expired/invalid configured token and retry with the same frozen snapshots. HTTP
+403 means the configured identity lacks the exact operator grant.
 You do **not** need to set extract paths or create export files; remove old
 placeholder `*_extract` settings, or keep real frozen file overrides if desired.
 
@@ -102,7 +117,8 @@ The trusted operator requires the exact Firebase `emsysOperations` grants for
 `user.sync-firebase` when used. Tenant Administrator roles do not grant platform
 access. The employee import actor must also exist in the selected tenant.
 
-Restart the API, log in as the administrator and set `api.access_token` in db.toml.
+Verify administrator access through the Portal. Keep the configured migration
+token authorized for the platform operations and required tenant API imports.
 
 ```bash
 pg2mongo check-target --setup-only
@@ -250,7 +266,7 @@ pg2mongo check-target --admin-uid ADMIN_FIREBASE_UID
 
 The configured administrator UID is the default expected employee migration audit
 actor. `transfer.employee_actor_uid` can assert a distinct authorized audit user.
-Before applying employee imports, sign in to the Rust CLI as that expected UID.
+Before applying employee imports, configure the Firebase token for that expected UID.
 The API derives the actual audit actor from authentication and rejects a mismatch;
 the importer cannot impersonate a configured UID. Historical pickup creator fallback stays opt-in through
 `transfer.pickup_actor_uid`; the CLI does not attribute unknown legacy actions

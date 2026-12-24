@@ -234,7 +234,7 @@ Run every entity in dependency order:
 
 **branch → city → user → employee → predefined-route → invoice-description → customer → container → delivery → income-statement → invoice → pickup → user-activity**
 
-Configure the legacy API and target company in db.toml. The full import requires a prepared audit user, the Rust CLI with authorized platform session and tenant ID token. Source files are captured automatically; optional frozen file overrides are supported.
+Configure the legacy API and target company in db.toml. The full import requires a prepared audit user, the Rust CLI with a configured authorized Firebase token and tenant ID token. Source files are captured automatically; optional frozen file overrides are supported.
 
 #### Examples
 
@@ -391,7 +391,7 @@ has been imported.
 ### Employees, users, branches (full sync)
 
 Follow [Employee migration](docs/migrations/employees.md) to prepare the frozen extract,
-active catalogs, audit user, and Rust CLI with authorized platform session before running employee imports.
+active catalogs, audit user, and Rust CLI with a configured authorized Firebase token before running employee imports.
 
 ```bash
 pg2mongo -c db.toml transfer employee
@@ -596,3 +596,8 @@ See [PREDEFINED_ROUTE_MIGRATION.md](docs/migrations/predefined-routes.md) for th
 pg2mongo -c db.toml transfer predefined-route --dry-run
 pg2mongo -c db.toml transfer predefined-route
 ```
+
+Migration authentication uses the existing private `[api] access_token` in db.toml
+or `EMSYS_API_TOKEN` from the environment/.env. Tools and Rust share that token;
+no separate `emsys-cli auth login`, saved session or Firebase client keys are
+required. See [MIGRATION.md](MIGRATION.md) for precedence and the complete sequence.

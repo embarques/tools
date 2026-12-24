@@ -64,12 +64,13 @@ pickup_actor_uid = "" # Optional verified tenant User UID for unresolved legacy 
 # invoice_description_exclusions = { "99" = "Reviewed surcharge concept" }
 
 [api]
-# Paste an authorized tenant Firebase ID token here or use EMSYS_API_TOKEN.
-# access_token = ""
+# Configure one Firebase token for tools HTTP and Rust migration operations.
+# Required platform actions need exact emsysOperations grants; no auth login.
+access_token = ""
 base_url = "https://YOUR_API_HOST/v1"
 # No API checkout is required for Rust CLI operations.
 
 # Rust CLI migration setup: set transfer.employee_cli to the installed Rust binary
-# and optional transfer.cli_env_file to its private Firebase environment file.
+# and optional transfer.cli_env_file to its private EMSYS_API_TOKEN environment file.
 # admin.service_account and api.project_dir are legacy settings; the Rust workflow
 # uses server-side Firebase credentials and the deployed api.base_url instead.
