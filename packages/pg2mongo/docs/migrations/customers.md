@@ -1,56 +1,43 @@
-> Technical reference. The normal CLI now manages source snapshots automatically (legacy API or PostgreSQL for activity). Manual exports below are optional overrides for a previously frozen source or recovery. Follow [MIGRATION.md](../../MIGRATION.md) for the standard migration.
-
-Normal imports now read PostgreSQL directly using your existing `db.toml`.
-No legacy URL or manual JSON export is required. The importer automatically keeps
-private source checkpoints for retries. File-based procedures below are optional
-recovery/reference workflows; use [MIGRATION.md](../../MIGRATION.md) for normal commands.
-
 # Tenares customer migration
 
-1. Freeze the source and stop writes in the destination during migration.
-2. Export **all** rows from `GET /api/customers/list/` to a private JSON file
-   with `success: true`, `totalCount`, and the complete `data` array.
-   Keep the extract and reports outside Git.
-3. Configure `mongo.company_id`, the tenant database, and
-   `transfer.customer_extract` in the private configuration.
-4. Import users first. Review their legacy numeric identities against any
-   pre-existing tenant users. Audit actors are resolved in `users`, not employees.
+Normal commands read PostgreSQL using your existing `db.toml`; no legacy URL
+or manual JSON export is required. Freeze the source and stop destination writes
+while importing. The importer keeps private, checksummed source checkpoints.
+Import users before customers so audit identities can resolve.
 
 ```bash
-pg2mongo -c db.toml transfer user
-pg2mongo -c db.toml transfer customer --dry-run
-pg2mongo -c db.toml transfer customer
+pg2mongo transfer customer --dry-run
+pg2mongo transfer customer
 ```
 
-Use `--input /restricted/customers.json` to override the configured extract and
-`--report /restricted/customer-review.json` to set the review path. The default
-preview and apply reports are stored beside the source extract. No customer
-writes are performed on dry runs.
+Each PostgreSQL customer ID remains a separate EMSYS customer. Customers with
+the same name or phone are never merged. Each record keeps its own source
+balance, type, phones and address. Duplicate contact groups remain informational
+in the report and do not block import or combine financial values.
 
-Same trimmed, case-insensitive name plus at least one common normalized phone
-links rows (including opposite phone slots and connected duplicate groups).
-The smallest legacy ID is canonical unless an existing canonical mapping must
-be preserved. Canonical source scalar values are used; all distinct source
-phones and addresses are retained, with the first phone and address primary.
-Distinct legacy address IDs are kept even when the address text matches.
-Dates without a timezone are interpreted as UTC. Numeric balance strings are
-accepted and stored in the API's float64 representation.
+Missing/null names are stored as empty strings, matching the old mapper.
+Whitespace and placeholder names are preserved as supplied. The report lists
+these source-quality findings without blocking historical imports; names are
+never invented and records are not dropped. Normal record validation still
+requires a nonblank name outside this explicitly identified legacy import path.
 
-Conflicting types/balances, unmapped types, placeholder names, invalid rows and
-ambiguous existing identities block the entire apply before customer writes.
-Reconcile these findings explicitly; the importer never deletes or combines
-multiple already-existing EMSYS customers. Missing audit users are reported and
-omitted on new customers, not resolved through employees. Existing audit actors
-are preserved if the corresponding source actor cannot be resolved.
+Invalid IDs, amounts, types, references and inconsistent existing mappings still
+block all customer writes during preflight. If a prior import already merged
+source IDs, the importer stops for explicit reconciliation rather than splitting
+existing customer or invoice history automatically.
 
-Each canonical customer and its aliases in the tenant-local
-`legacy_customer_id_mappings` collection commit together in a MongoDB
-transaction. Back up this collection along with customers; it is required for
-resolving merged legacy IDs in invoices and pickups. Reruns preserve canonical
-ObjectIDs and do not change customer type. The migration requires a
-transaction-capable MongoDB replica set and an offline cutover.
+Each customer and its one-to-one entry in the tenant-local
+`legacy_customer_id_mappings` collection commit in the same MongoDB transaction.
+Back up both collections. Invoices and pickups resolve each original source ID
+through its own mapping. Reruns reuse the existing customer ObjectID and preserve
+customer type; they do not match customers by contact details.
 
-`transfer all --start-date YYYY-MM-DD --end-date YYYY-MM-DD` passes dates only
-to date-based entities. Customers, containers, employees, and invoice descriptions always
-use their complete configured extracts. Do not run downstream imports before
-the prerequisite customer and user imports have succeeded.
+Source balances use the existing API numeric storage representation; they are
+neither summed nor replaced by another customer's balance. Numeric strings are
+accepted. Distinct address IDs and source timestamps are preserved; dates
+without a timezone are interpreted as UTC.
+
+Use `--report /private/customer-review.json` for an explicit private report path.
+Optional existing frozen sources remain supported through `--input` or
+`transfer.customer_extract`; no export step is needed for the normal workflow.
+Date windows apply to date-based resources, not this complete customer import.

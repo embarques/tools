@@ -22,13 +22,13 @@ def customer_input(settings, input_path):
 @click.option("--start-date", hidden=True)
 @click.option("--end-date", hidden=True)
 @click.option("--limit", type=int, hidden=True)
-@click.option("--dry-run", is_flag=True, help="Review duplicate groups and conflicts without writing.")
+@click.option("--dry-run", is_flag=True, help="Review source identities, names and balances without writing.")
 @verbose_option
 @click.pass_context
 def customer_cmd(ctx, input_path, report_path, start_date, end_date, limit, dry_run, verbose):
     """Import customers and durable aliases using the complete Tenares extract."""
     if start_date or end_date or limit not in (None, 0):
-        raise click.UsageError("Customer deduplication requires all rows; date filters and --limit are not supported")
+        raise click.UsageError("Customer migration requires all rows; date filters and --limit are not supported")
     verbose = resolve_verbose(ctx, verbose)
     settings = resolve_settings_from_ctx(ctx, verbose=verbose)
     try:
