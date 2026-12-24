@@ -124,6 +124,7 @@ def test_prepare_uses_exact_target_and_verified_api_command(fake_target, tmp_pat
     assert args[:3] == ["/usr/local/bin/emsys-cli", "db", "prepare"]
     assert args[args.index("--name") + 1] == "Acme"
     assert args[args.index("--db-name") + 1] == "acmedb"
+    assert args[args.index("--expected-company-id") + 1] == COMPANY
     assert args[args.index("--branch-id") + 1] == "7"
     assert args[args.index("--admin-uid") + 1] == "acme-uid"
     assert args[args.index("--service-account") + 1] == settings.admin.service_account
@@ -177,3 +178,46 @@ def test_api_checkout_discovery(config, tmp_path):
     settings.api.project_dir = str(tmp_path / "missing")
     with pytest.raises(ValueError, match="api.project_dir"):
         module.api_project_dir(settings)
+
+
+def test_prepare_result_reports_json_contamination_without_leaking_output(config):
+    settings = load_settings(None)
+    output = '{"level":"info","message":"private-uri"}\n{"database":"acmedb"}'
+    with pytest.raises(ValueError, match="stdout is not a single JSON object") as error:
+        module.validate_prepare_result(output, COMPANY, "acmedb", settings.admin)
+    assert "private-uri" not in str(error.value)
+    assert "rebuild emsys-cli" in str(error.value)
+
+
+@pytest.mark.parametrize("path, value", [
+    (("company", "id"), "another-company"),
+    (("database",), "another-db"),
+    (("firebaseLinked",), 1),
+    (("administrator", "uid"), "other-uid"),
+    (("administrator", "email"), "other@example.com"),
+    (("administrator", "branch", "id"), True),
+])
+def test_prepare_result_rejects_inconsistent_json_fields(config, path, value):
+    settings = load_settings(None)
+    response = {"company": {"id": COMPANY}, "database": "acmedb", "firebaseLinked": True,
+                "administrator": {"uid": "acme-uid", "email": "admin@example.com", "branch": {"id": 7}}}
+    module.validate_prepare_result(json.dumps(response), COMPANY, "acmedb", settings.admin)
+    current = response
+    for key in path[:-1]:
+        current = current[key]
+    current[path[-1]] = value
+    with pytest.raises(ValueError, match="does not match requested " + r"\.".join(path)):
+        module.validate_prepare_result(json.dumps(response), COMPANY, "acmedb", settings.admin)
+    del current[path[-1]]
+    with pytest.raises(ValueError, match="missing " + r"\.".join(path)):
+        module.validate_prepare_result(json.dumps(response), COMPANY, "acmedb", settings.admin)
+
+
+def test_prepare_rejects_old_cli_with_upgrade_instruction(fake_target, tmp_path, monkeypatch):
+    client, settings, _, _ = fake_target
+    monkeypatch.setattr(module, "operations_cli", lambda s: "/usr/local/bin/emsys-cli")
+    monkeypatch.setattr(module, "api_project_dir", lambda s: tmp_path)
+    monkeypatch.setattr(module.subprocess, "run", Mock(return_value=SimpleNamespace(
+        returncode=1, stdout="", stderr="Error: unknown flag: --expected-company-id")))
+    with pytest.raises(ValueError, match="Rebuild emsys-cli"):
+        module.prepare_administrator(client, settings, settings.admin)
