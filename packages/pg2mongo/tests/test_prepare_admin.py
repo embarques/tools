@@ -1,6 +1,8 @@
 from contextlib import nullcontext
 import json
 from pathlib import Path
+import subprocess
+from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import Mock, MagicMock
 
@@ -60,6 +62,9 @@ def test_prepare_local_and_global_overrides(config, monkeypatch):
     result = CliRunner().invoke(cli, ["--admin-uid", "root-uid", "prepare-admin",
                                       "--admin-uid", "local-uid", "--admin-branch-id", "8"])
     assert result.exit_code == 0, result.output
+    assert "Checking administrator configuration..." in result.stderr
+    assert "Connecting to MongoDB for acmedb..." in result.stderr
+    assert result.stdout == f"Administrator ready for acmedb ({COMPANY}); verify Portal login.\n"
     passed_client, settings, admin = prepare.call_args.args
     assert passed_client is client
     assert settings.admin.uid == "root-uid"
@@ -108,7 +113,7 @@ def fake_target(config, tmp_path):
     return client, settings, db, registry
 
 
-def test_prepare_uses_exact_target_and_verified_api_command(fake_target, tmp_path, monkeypatch):
+def test_prepare_uses_exact_target_and_verified_api_command(fake_target, tmp_path, monkeypatch, capsys):
     client, settings, db, registry = fake_target
     monkeypatch.setattr(module, "operations_cli", lambda s: "/usr/local/bin/emsys-cli")
     monkeypatch.setattr(module, "api_project_dir", lambda s: tmp_path)
@@ -120,6 +125,14 @@ def test_prepare_uses_exact_target_and_verified_api_command(fake_target, tmp_pat
     monkeypatch.setenv("MONGODB_URI", "mongodb://wrong-target")
     monkeypatch.setenv("MONGO_CLIENT_DATABASE", "wrong-registry")
     assert module.prepare_administrator(client, settings, settings.admin) == COMPANY
+    progress = capsys.readouterr()
+    assert progress.out == ""
+    assert progress.err.splitlines() == [
+        "Validating target company, branch and existing administrator...",
+        "Preparing tenant database, administrator and Firebase profile...",
+        "Validating EMSYS preparation response...",
+        "Verifying administrator permissions, branch and employee link...",
+    ]
     args = command.call_args.args[0]
     assert args[:3] == ["/usr/local/bin/emsys-cli", "db", "prepare"]
     assert args[args.index("--name") + 1] == "Acme"
@@ -221,3 +234,45 @@ def test_prepare_rejects_old_cli_with_upgrade_instruction(fake_target, tmp_path,
         returncode=1, stdout="", stderr="Error: unknown flag: --expected-company-id")))
     with pytest.raises(ValueError, match="Rebuild emsys-cli"):
         module.prepare_administrator(client, settings, settings.admin)
+
+@pytest.mark.parametrize("timed_out", [False, True])
+def test_prepare_reports_while_cli_is_running_and_stops_reporter(tmp_path, monkeypatch, timed_out):
+    reported = Event()
+    messages = []
+    threads = []
+
+    def echo(message, *, err):
+        assert err
+        messages.append(message)
+        reported.set()
+
+    def thread_factory(**kwargs):
+        thread = Thread(**kwargs)
+        threads.append(thread)
+        return thread
+
+    response = SimpleNamespace(returncode=0, stdout='{"private":"response"}', stderr="private logs")
+
+    def run(args, **kwargs):
+        assert kwargs["capture_output"] is True
+        assert kwargs["timeout"] == 420
+        # The command cannot finish until progress has appeared.
+        assert reported.wait(2), "no progress while the subprocess was running"
+        if timed_out:
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        return response
+
+    monkeypatch.setattr(module, "PREPARE_PROGRESS_INTERVAL", 0.01)
+    monkeypatch.setattr(module.click, "echo", echo)
+    monkeypatch.setattr(module, "Thread", thread_factory)
+    monkeypatch.setattr(module.subprocess, "run", run)
+
+    if timed_out:
+        with pytest.raises(subprocess.TimeoutExpired):
+            module.run_prepare_command(["emsys-cli"], env={}, project=tmp_path)
+    else:
+        assert module.run_prepare_command(["emsys-cli"], env={}, project=tmp_path) is response
+    assert messages
+    assert all("Administrator preparation still running" in message for message in messages)
+    assert all("private" not in message for message in messages)
+    assert len(threads) == 1 and not threads[0].is_alive()
