@@ -41,7 +41,7 @@ and apply save private JSON reports beside the extract by default. Full transfer
 also imports this catalog independently of the date window:
 
 ```sh
-pg2mongo -c db.toml transfer all --approve-invoice-scope --start-date 2022-01-01 --end-date 2026-12-23 -v
+pg2mongo -c db.toml transfer all --start-date 2022-01-01 --end-date 2026-12-23 -v
 ```
 
 Full transfer accepts `--invoice-description-input FILE` and

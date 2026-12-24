@@ -48,6 +48,18 @@ PENDING_HISTORIES = {
 }
 
 
+def warn_invoice_scope():
+    """Display the agreed importer coverage without requiring an approval flag."""
+    click.secho(
+        "Invoice scope: completed, non-void invoices by source modification date (UTC); "
+        "authoritative details, printed barcodes and selected invoice-linked journals.",
+        fg="yellow",
+    )
+    click.echo("Excluded: void/pending invoices, out-of-window invoices, other journal types/account 19, "
+               "and separate histories (comments, documents, complete ledger, tracking and activity). "
+               "Review the migration manifest before cutover.")
+
+
 def default_invoice_report(company_id, dry_run):
     directory = Path.home() / ".pg2mongo" / "reports"
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -119,11 +131,11 @@ def journal_preflight(db, journals, invoice_id, header, source):
 
 
 def import_invoices(pg, db, company_id, start, end, report_path, select_sql, *,
-                    dry_run, limit, approved, verbose):
+                    dry_run, limit, verbose):
     if start > end:
         raise ValueError("Invoice start date must precede end date")
     report = {
-        "companyId": company_id, "sourceSystem": "tenares", "dryRun": dry_run, "scopeApproved": approved,
+        "companyId": company_id, "sourceSystem": "tenares", "dryRun": dry_run,
         "scope": {"from": start, "to": end, "timezone": "UTC", "windowField": "time_modified",
                   "states": "non-void COMPLETED", "limit": limit,
                   "journalTypes": [2, 3, 4, 8], "excludedAccountId": 19,
@@ -143,6 +155,12 @@ def import_invoices(pg, db, company_id, start, end, report_path, select_sql, *,
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as plan:
         try:
             counts.update(scope_counts(pg, start, end))
+            click.echo(
+                f"Invoice scope counts: {counts['eligibleInvoices']:,} eligible; "
+                f"{counts['excludedOutsideWindow']:,} outside window; "
+                f"{counts['excludedVoidOrNonCompleted']:,} void/non-completed; "
+                f"{counts['excludedJournalLinesByTypeOrAccount']:,} excluded journal lines."
+            )
             number_indexes = [i["name"] for i in db[cols.INVOICES].list_indexes()
                               if i.get("unique") and not i.get("sparse") and not i.get("partialFilterExpression") and list(i["key"].items()) == [("number", 1)]]
             report["uniqueInvoiceNumberIndexes"] = number_indexes

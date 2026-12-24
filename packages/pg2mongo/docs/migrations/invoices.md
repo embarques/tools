@@ -17,11 +17,11 @@ read-only PostgreSQL transaction.
 
 ```bash
 pg2mongo -c db.toml transfer invoice --start-date 2022-01-01 --end-date 2026-12-23 --dry-run --report /restricted/invoice-preview.json
-pg2mongo -c db.toml transfer invoice --start-date 2022-01-01 --end-date 2026-12-23 --approve-scope --report /restricted/invoice-apply.json
+pg2mongo -c db.toml transfer invoice --start-date 2022-01-01 --end-date 2026-12-23 --report /restricted/invoice-apply.json
 ```
 
-Review the preview before approving. With `transfer all`, pass
-`--approve-invoice-scope` and optionally `--invoice-report /restricted/invoices.json`.
+Review the preview for historical coverage. Both commands report the scope automatically;
+with `transfer all`, optionally set `--invoice-report /restricted/invoices.json`.
 Do not use a limited or incremental run to certify full history.
 Default reports are private files under `~/.pg2mongo/reports`.
 
@@ -58,7 +58,7 @@ manual review; the importer does not certify full financial or clearance history
 
 Each header, detail rows, catalog pieces and selected journals commit together
 with readback checks. Earlier transactions remain committed if a later invoice
-fails. Retry the same approved frozen window. Manifest includes source checksum,
+fails. Retry the same frozen window. Manifest includes source checksum,
 scope/counts, exclusions, identity crosswalk, pending histories, errors and
 committed counts.
 

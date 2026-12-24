@@ -17,6 +17,7 @@ from pg2mongo.clients import connect_mongo
 from pg2mongo.employee_mapping import resolve_company
 from pg2mongo.transfer.income_statement import income_statement_cmd
 from pg2mongo.transfer.invoice import invoice_cmd
+from pg2mongo.invoice_import import warn_invoice_scope
 from pg2mongo.transfer.invoice_description import invoice_description_cmd, invoice_description_input
 from pg2mongo.invoice_description_import import InvoiceDescriptionAPI
 from pg2mongo.transfer.pickup import pickup_cmd, pickup_input
@@ -101,7 +102,7 @@ TRANSFER_STEPS: list[tuple[str, click.Command]] = [
 @click.option("--pickup-start-date", help="Optional first pickup calendar date; independent of invoice window.")
 @click.option("--pickup-end-date", help="Optional last pickup calendar date; independent of invoice window.")
 @click.option("--invoice-report", type=click.Path(dir_okay=False), help="Private invoice migration manifest path.")
-@click.option("--approve-invoice-scope", is_flag=True, help="Approve non-void completed invoices and selected journal coverage.")
+@click.option("--approve-invoice-scope", is_flag=True, hidden=True)  # Backward compatibility.
 @click.option("--container-input", "container_input_path", type=click.Path(dir_okay=False), help="Complete frozen Tenares container extract (or config).")
 @click.option("--container-report", type=click.Path(dir_okay=False), help="Private container review report path.")
 @click.option("--customer-input", "customer_input_path", type=click.Path(dir_okay=False), help="Complete frozen Tenares customer extract (or config).")
@@ -173,8 +174,8 @@ def all_cmd(
     """
     verbose = resolve_verbose(ctx, verbose)
     failed: list[str] = []
-    if not dry_run and any(name == "invoice" for name, _ in TRANSFER_STEPS) and not approve_invoice_scope:
-        raise click.UsageError("Review the historical invoice scope, then pass --approve-invoice-scope")
+    if any(name == "invoice" for name, _ in TRANSFER_STEPS):
+        warn_invoice_scope()
     if start_date and not end_date:
         end_date = datetime.now(timezone.utc).date().isoformat()
     if start_date and end_date and parse_user_date(start_date) > parse_user_date(end_date):
@@ -254,7 +255,7 @@ def all_cmd(
         elif entity == "container":
             kwargs.update(input_path=container_input_path, report_path=container_report)
         elif entity == "invoice":
-            kwargs.update(report_path=invoice_report, approve_scope=approve_invoice_scope)
+            kwargs.update(report_path=invoice_report)
         elif entity == "pickup":
             kwargs.update(input_path=pickup_input_path, report_path=pickup_report,
                           include_completed=include_completed_pickups,

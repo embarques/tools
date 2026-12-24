@@ -86,7 +86,7 @@ rerun. Back up the mapping collection with the tenant DB.
 ## Full import by date
 
 ```sh
-pg2mongo -c db.toml transfer all --approve-invoice-scope --start-date 2022-01-01 --end-date 2026-12-23 -v
+pg2mongo -c db.toml transfer all --start-date 2022-01-01 --end-date 2026-12-23 -v
 ```
 
 The date window remains unchanged for historical entities; employees use the

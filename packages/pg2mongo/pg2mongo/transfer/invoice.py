@@ -6,7 +6,7 @@ from pathlib import Path
 from pg2mongo.clients import connect_mongo, connect_postgres
 from pg2mongo.cli.context import resolve_verbose, verbose_option
 from pg2mongo.employee_mapping import resolve_company
-from pg2mongo.invoice_import import import_invoices, default_invoice_report
+from pg2mongo.invoice_import import import_invoices, default_invoice_report, warn_invoice_scope
 from pg2mongo.transfer.common import resolve_settings_from_ctx, get_date_window
 
 
@@ -94,15 +94,14 @@ ORDER BY v.time_modified ASC, v.id ASC
 @click.option("--start-date", help="Start of source modification window (YYYY-MM-DD or MM-DD-YYYY).")
 @click.option("--end-date", help="End of source modification window (inclusive UTC).")
 @click.option("--report", "report_path", type=click.Path(dir_okay=False), help="Private source/target migration manifest.")
-@click.option("--approve-scope", is_flag=True, help="Approve the recorded non-void completed invoice and selected-journal scope.")
+@click.option("--approve-scope", is_flag=True, hidden=True)  # Backward compatibility.
 @click.option("--dry-run", is_flag=True, help="Review the frozen source snapshot and target ownership; no writes.")
 @click.option("--limit", type=click.IntRange(min=0), default=0, help="Limit invoice count; partial coverage only.")
 @verbose_option
 @click.pass_context
 def invoice_cmd(ctx, start_date, end_date, dry_run, limit, verbose, report_path=None, approve_scope=False):
     """Historical invoice, authoritative lines, printed pieces and selected journal import."""
-    if not dry_run and not approve_scope:
-        raise click.UsageError("Review invoice --dry-run first, then pass --approve-scope to acknowledge the historical scope")
+    warn_invoice_scope()
     verbose = resolve_verbose(ctx, verbose)
     settings = resolve_settings_from_ctx(ctx, verbose=verbose)
     try:
@@ -116,7 +115,7 @@ def invoice_cmd(ctx, start_date, end_date, dry_run, limit, verbose, report_path=
                 # Pin every header, detail, journal and scope query to one immutable snapshot.
                 pg.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 result = import_invoices(pg, db, company_id, start, end, path, INVOICE_SELECT_SQL,
-                                         dry_run=dry_run, limit=limit, approved=approve_scope, verbose=verbose)
+                                         dry_run=dry_run, limit=limit, verbose=verbose)
             click.echo(f"Invoices: {result['counts']}; committed={result['committed']}")
             if result["errors"]:
                 raise click.ClickException("Invoice review contains blocking findings; see the manifest")

@@ -238,28 +238,28 @@ Configure the legacy API and target company in db.toml. The full import requires
 
 ```bash
 # Full backfill from a start date through today
-pg2mongo transfer all --approve-invoice-scope --start-date 2022-01-01
+pg2mongo transfer all --start-date 2022-01-01
 
 # Start date only → end defaults to today
-pg2mongo transfer all --approve-invoice-scope --start-date 2026-01-01
+pg2mongo transfer all --start-date 2026-01-01
 
 # Explicit date range
-pg2mongo transfer all --approve-invoice-scope --start-date 2026-01-01 --end-date 2026-05-30
+pg2mongo transfer all --start-date 2026-01-01 --end-date 2026-05-30
 
 # Incremental (no dates → date-based entities resume from Mongo updatedAt)
-pg2mongo transfer all --approve-invoice-scope
+pg2mongo transfer all
 
 # Dry-run first (recommended before a large backfill)
 pg2mongo transfer all --start-date 2026-01-01 --limit 50 --dry-run
 
 # Verbose output (per-record progress; useful for invoice)
-pg2mongo transfer all --approve-invoice-scope --start-date 2026-01-01 -v
+pg2mongo transfer all --start-date 2026-01-01 -v
 
 # Global verbose also works (must appear before subcommands)
-pg2mongo -v transfer all --approve-invoice-scope --start-date 2026-01-01
+pg2mongo -v transfer all --start-date 2026-01-01
 
 # From another directory with no default config — pass the fallback explicitly
-pg2mongo -c packages/pg2mongo/db.toml transfer all --approve-invoice-scope --start-date 2026-01-01
+pg2mongo -c packages/pg2mongo/db.toml transfer all --start-date 2026-01-01
 ```
 
 #### First-time full import
@@ -323,10 +323,10 @@ See [section 5](#transfer-all) for the full reference. Quick examples:
 
 ```bash
 # Backfill everything from 2022
-pg2mongo transfer all --approve-invoice-scope --start-date 2022-01-01
+pg2mongo transfer all --start-date 2022-01-01
 
 # Daily incremental sync
-pg2mongo transfer all --approve-invoice-scope
+pg2mongo transfer all
 
 # Safe preview before a large run
 pg2mongo transfer all --start-date 2026-01-01 --limit 50 --dry-run -v
@@ -347,16 +347,16 @@ pg2mongo -c db.toml transfer customer --input /restricted/customers.json
 ### Invoices
 
 See [Invoice migration](docs/migrations/invoices.md). Review the frozen source snapshot
-and private identity/financial manifest before approving the historical scope.
+and private identity/financial manifest before cutover.
 Invoice, detail, piece catalog and selected journal writes are atomic per invoice;
 catalog row IDs are independent of embedded legacy IDs.
 
 ```bash
 pg2mongo -c db.toml transfer invoice --start-date 2022-01-01 --dry-run
-pg2mongo -c db.toml transfer invoice --start-date 2022-01-01 --approve-scope
+pg2mongo -c db.toml transfer invoice --start-date 2022-01-01
 ```
 
-Full transfers require `--approve-invoice-scope`. Comments, complete payment
+The CLI reports invoice scope and exclusions automatically. Comments, complete payment
 history, documents, tracking and activity are separate migration resources.
 
 ### Pickups
@@ -440,10 +440,10 @@ source .venv/bin/activate
 pg2mongo test-connection
 
 # 2. One-shot incremental sync of everything
-pg2mongo transfer all --approve-invoice-scope
+pg2mongo transfer all
 
 # Or with verbose output
-pg2mongo transfer all --approve-invoice-scope -v
+pg2mongo transfer all -v
 
 # Or run entities individually:
 pg2mongo transfer branch
@@ -451,7 +451,7 @@ pg2mongo transfer employee
 pg2mongo transfer user
 pg2mongo transfer customer
 pg2mongo transfer container
-pg2mongo transfer invoice --approve-scope
+pg2mongo transfer invoice
 pg2mongo transfer pickup
 pg2mongo transfer delivery
 ```
@@ -459,7 +459,7 @@ pg2mongo transfer delivery
 For a scheduled backfill of a specific date range:
 
 ```bash
-pg2mongo transfer all --approve-invoice-scope --start-date 2026-01-01 --end-date 2026-05-30
+pg2mongo transfer all --start-date 2026-01-01 --end-date 2026-05-30
 ```
 
 ---

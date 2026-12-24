@@ -1,15 +1,15 @@
 # Migrate Tenares
 
 Example: database `tenaresdb`, administrator `elk`, November 2026.
-Use a frozen source, a disposable rehearsal tenant first, backups, and no
-staff writes or legacy sync until validation passes. Substitute your actual
-company ID, Firebase UID/email and dates. Stop on errors.
+Rehearse on a disposable tenant first. Freeze and back up the source and target; keep legacy sync and staff writes off until validated.
+Replace the company ID, Firebase UID/email and dates with your actual values.
 
 ## 1. Install
 
 From **emsys-api**:
 
 ```bash
+git switch dev
 git pull --ff-only
 make install-cli
 ```
@@ -17,6 +17,7 @@ make install-cli
 From **tools/packages/pg2mongo**:
 
 ```bash
+git switch dev
 git pull --ff-only
 python3 -m venv .venv
 source .venv/bin/activate
@@ -67,13 +68,9 @@ You do **not** need to set extract paths or create export files; remove old
 placeholder `*_extract` settings, or keep real frozen file overrides if desired.
 
 ```bash
-pg2mongo -v test-connection
-pg2mongo check-target --setup-only
+pg2mongo test-connection
 pg2mongo init-indexes
-pg2mongo audit-source
 ```
-
-Review scope exclusions from the audit before approving the import.
 
 ## 4. Create elk
 
@@ -93,97 +90,124 @@ emsys-cli db prepare --name "Tenares" --db-name tenaresdb --resume \
   --admin-email ELK_FIREBASE_EMAIL --admin-name elk
 ```
 
-If elk's email already belongs to an imported user, prepare a distinct authorized
-bootstrap administrator instead and use its UID as `employee_actor_uid`;
-link elk's existing record and active employee before launch.
+If elk already exists in the imported users, see **Administrator recovery** below.
 
-Restart the API. Log in to the target Portal. Add any missing employee titles
-and departments as reported by the employee preview. Set `api.access_token`
-in db.toml to the logged-in tenant's Firebase ID token (or use the optional
-`EMSYS_API_TOKEN` environment variable). After reviewing that the only unmapped
-target employee is the prepared administrator's employee, set
-`transfer.employee_reconciled_existing = true`. Reconcile other unmapped
-employees rather than bypassing the review.
+Restart the API, log in as the administrator and set `api.access_token` in db.toml.
+
+```bash
+pg2mongo check-target --setup-only
+pg2mongo transfer employee --dry-run
+```
+
+Review the employee report. Add missing titles/departments if reported.
+When the only unmapped employee is the prepared administrator, set
+`employee_reconciled_existing = true` in the existing `[transfer]` section.
 
 ## 5. Import everything
 
 From the importer directory, run:
 
 ```bash
-pg2mongo transfer all --start-date 2026-11-01 --end-date 2026-11-30 \
-  --approve-invoice-scope
+pg2mongo transfer all --start-date 2026-11-01 --end-date 2026-11-30
 ```
 
-The CLI reads legacy API pages and PostgreSQL, manages private snapshots and
-reports automatically, then imports each resource in dependency order. The
-selected dates apply to invoice/statement modification dates and PostgreSQL
-activity dates. Complete master data, older delivery dependencies through the
-cutoff and open pickups are also included. The flag approves completed
-non-void invoices and selected journal scope; review the excluded categories
-before using it. A full apply rehearsed on a disposable tenant is the recommended
-first run; a global `--dry-run` cannot simulate dependent IDs on an empty tenant.
+Wait for the command to finish successfully. The CLI prints its progress and saves private reports automatically.
 
-To import only one resource or retry a failed step:
+## 6. Start using the company
+
+From the importer directory:
 
 ```bash
+pg2mongo check-target --admin-uid ELK_FIREBASE_UID
+```
+
+Restart the API, log in as elk, and verify the imported invoice totals, labels,
+balances and journals against the source before releasing staff.
+
+---
+
+## Reference: What `pg2mongo transfer all` does
+
+The CLI checks the tenant, captures the required legacy API data and activity
+batches automatically, and runs these imports in order. Source snapshots and
+reconciliation reports are saved privately by the CLI.
+
+| Order | Import | What is imported |
+| --- | --- | --- |
+| 1 | Branches | All PostgreSQL branches used by the company. |
+| 2 | Cities | PostgreSQL city reference catalog. |
+| 3 | Users | PostgreSQL user records; existing users are not overwritten. |
+| 4 | Employees | Legacy API employee catalog and durable identity mappings. |
+| 5 | Predefined routes | Legacy pickup coverage routes (not daily routes). |
+| 6 | Invoice descriptions | Legacy invoice-description shortcut catalog. |
+| 7 | Customers | Legacy customer records and identity mappings. |
+| 8 | Containers | Legacy container catalog, preserving source identities. |
+| 9 | Deliveries | PostgreSQL delivery records through the end date, including older references needed by invoices. |
+| 10 | Income statements | PostgreSQL income statements in the modification-date window; invoice-linked dependencies may also be imported. |
+| 11 | Invoices | Completed, non-void invoices in the modification-date window, their authoritative details, printed pieces and selected balanced journal entries. |
+| 12 | Pickups | All open appointments, including those outside the selected month. |
+| 13 | User activity | PostgreSQL activity within the selected calendar month. |
+
+After importing, the CLI runs the API's tenant migration to reconcile fields,
+indexes and sequences. It stops at the first failed resource; earlier writes
+may have committed. It prints invoice exclusions automatically and blocks
+invalid identities, references, amounts or other preflight errors. It does not
+replay payments, migrate unsupported histories or certify readiness on its own.
+
+Always specify dates for a one-month migration. Without dates, invoices and income statements resume from their stored timestamps (or January 2022), deliveries include history through today, and user activity uses all history unless a frozen input is configured.
+
+The one-month window is inclusive. Invoice and income statement filters use
+source modification dates (UTC); activity uses its own date filter. Master
+data and dependencies are not restricted to that month.
+
+Unsupported histories include standalone journals, void/pending invoices, loans, documents, inventory, daily routes and historical invoice activity/tracking. Review exclusions and complete any required separate imports before cutover.
+
+Run first against a disposable tenant. A global dry run cannot resolve
+dependent records that do not exist yet on a fresh target.
+
+## Reference: Individual imports and recovery
+
+Run these only when importing an individual resource or retrying a failed step:
+
+```bash
+pg2mongo transfer branch
+pg2mongo transfer tables --tables city
+pg2mongo transfer user
 pg2mongo transfer employee
-pg2mongo transfer customer
-pg2mongo transfer container
 pg2mongo transfer predefined-route
 pg2mongo transfer invoice-description
+pg2mongo transfer customer
+pg2mongo transfer container
 pg2mongo transfer delivery --start-date 1900-01-01 --end-date 2026-11-30
 pg2mongo transfer income-statement --start-date 2026-11-01 --end-date 2026-11-30
-pg2mongo transfer invoice --start-date 2026-11-01 --end-date 2026-11-30 --approve-scope
+pg2mongo transfer invoice --start-date 2026-11-01 --end-date 2026-11-30
 pg2mongo transfer pickup
 pg2mongo transfer user-activity --start-date 2026-11-01 --end-date 2026-11-30
 ```
+
+After individual imports, run `emsys-cli db migrate --company COMPANY_OBJECT_ID` from the API repository.
 
 Add `--dry-run` to any individual command to validate without target writes.
 If an error occurs, correct it and retry using the same dates and snapshots.
 Earlier steps may have committed. A new frozen cutoff requires a new
 `transfer.snapshot_dir`; do not delete the old reconciliation evidence.
 If the activity report shows reviewed anomalies, use `--approve-anomalies`
-on that resource; never approve unexplained errors.
+on that resource; never approve unexplained errors. For a separate whole-source coverage audit, use `pg2mongo audit-source`. It reports excluded rows and exits nonzero if there are exclusions.
 
-## 6. Start using the company
+## Reference: Administrator recovery
 
-The full import runs the company index/sequence migration automatically. If
-running individual imports, run this from **emsys-api**:
-
-```bash
-emsys-cli db migrate --company COMPANY_OBJECT_ID
-```
-
-Then:
-
-```bash
-emsys-cli db audit-quality --database tenaresdb
-```
-
-If a separate bootstrap identity was used, link elk's existing imported user
-to its verified Firebase identity, Administrator role, branch and exactly one
-active employee in the authorized Portal/API; preserve its legacy ID. Sync:
+If elk's email already belongs to an imported user, prepare a distinct
+authorized bootstrap administrator and use its UID as `employee_actor_uid`.
+Link elk's original user to the verified Firebase identity, administrator role,
+branch and exactly one active employee; preserve its legacy ID. From the API repository:
 
 ```bash
 emsys-cli user sync-firebase --company COMPANY_OBJECT_ID --uid ELK_FIREBASE_UID
 ```
 
-Restart the target API. From the importer directory:
-
-```bash
-pg2mongo check-target --models-only
-pg2mongo check-target --admin-uid ELK_FIREBASE_UID
-```
-
-Log in as elk. Compare source/target invoice counts, labels, balances and
-journals. Verify label/sequence settings, tenant isolation and new invoice
-and payment workflows in rehearsal. Open today's closeout through the Portal.
-Only release staff after validation and needed separate imports succeed.
-
-**Scope:** this does not migrate all standalone journals, void/pending invoices,
-loans, documents, inventory, daily routes or all invoice activity/tracking.
-Do not replay historical payments or invent approvals. Review exclusions and
-separate required imports before cutover.
+Reconcile other unmapped employees instead of bypassing the employee review.
+Verify label/sequence settings, tenant isolation and new invoice and payment
+workflows in rehearsal. Open today's closeout through the Portal before launch.
 
 [Technical reference and recovery procedures](docs/migrations/) ·
 [Historical audits](docs/audits/)
