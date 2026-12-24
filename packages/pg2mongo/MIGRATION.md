@@ -1,9 +1,41 @@
 # Migrate a company
 
+## Quick start — existing setup
+
+Use your existing `db.toml`, Python environment and installed Rust CLI. The company
+must already be registered; the setup commands also work after recreating its tenant
+database. First-time installation and configuration are explained below.
+
+From your current workstation, run:
+
+```bash
+cd /Users/hectorm/Workspace/tools/packages/pg2mongo
+source .venv/bin/activate
+export PATH="/usr/local/bin:$PATH"
+
+pg2mongo transfer branch
+pg2mongo transfer user
+pg2mongo prepare-admin
+
+pg2mongo transfer all \
+  --start-date 2026-11-01 \
+  --end-date "$(date +%F)"
+
+pg2mongo check-target
+```
+
+This imports November 1 through today, with progress displayed automatically.
+The full run imports only customers referenced by its invoices and pickups.
+Use `pg2mongo transfer customer` separately when you want the entire customer catalog.
+For a retry, keep the same date window and snapshot directory. For a new source
+cutoff, choose a fresh `transfer.snapshot_dir` in the same private `db.toml`.
+
+## Detailed setup
+
 Rehearse on a disposable tenant first. Freeze and back up the source and target; keep legacy sync and staff writes off until validated.
 Replace the company ID, Firebase UID/email and dates with your actual values.
 
-## 1. Install
+### 1. Install
 
 From **emsys-cli** (the separate Rust repository):
 
@@ -31,7 +63,7 @@ The Rust executable connects directly using your existing MongoDB/Firebase crede
 For an already registered company, keep its ObjectID in the existing db.toml.
 For a fresh company, use `emsys-cli --config ./db.toml tenant create --name COMPANY_NAME --db-name COMPANY_DB`.
 
-## 3. Configure db.toml once
+### 2. Configure db.toml once
 
 From **tools/packages/pg2mongo**, keep your existing `db.toml`. If you don't
 have one, copy `db.example.toml`. Use your existing PostgreSQL and MongoDB
@@ -67,7 +99,7 @@ pg2mongo test-connection
 pg2mongo init-indexes
 ```
 
-## 4. Prepare the administrator
+### 3. Prepare the administrator
 
 From the importer directory:
 
@@ -92,12 +124,12 @@ entries still block import. No role or permission remapping is performed.
 When the only unmapped employee is the prepared administrator, set
 `employee_reconciled_existing = true` in the existing `[transfer]` section.
 
-## 5. Import everything
+### 4. Import everything
 
 From the importer directory, run:
 
 ```bash
-pg2mongo transfer all --start-date 2026-11-01 --end-date 2026-11-30
+pg2mongo transfer all --start-date 2026-11-01 --end-date "$(date +%F)"
 ```
 
 Every transfer step shows progress. Validation and import have separate labels;
@@ -110,7 +142,7 @@ its live employee progress on stderr while keeping the final JSON report separat
 An already-running migration keeps its loaded code; do not restart it merely to
 change the display. The new progress appears on the next invocation.
 
-## 6. Start using the company
+### 5. Start using the company
 
 From the importer directory:
 
