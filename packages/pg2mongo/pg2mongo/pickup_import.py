@@ -1,6 +1,8 @@
 """Read-only review and stable, transactional Tenares appointment upserts."""
 from __future__ import annotations
 
+from pg2mongo.transfer.progress import progress_items
+
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -171,7 +173,7 @@ def import_pickups(db, company_id, path, report_path, *, dry_run, include_comple
     branches = {item["_id"]: item for item in db[cols.BRANCHES].find({}, {"name": 1, "code": 1})}
     fallback_actor = resolve_actor(db, actor_uid)
     # Check all source identities and dates, before resolving any target.
-    for row in rows:
+    for row in progress_items(rows, label="Pickups source validation"):
         try:
             legacy = numeric_id(row.get("id"), "pickup id")
             if legacy in ids:
@@ -202,7 +204,7 @@ def import_pickups(db, company_id, path, report_path, *, dry_run, include_comple
     counts["scopedCompleted"] = len(scoped) - counts["scopedOpen"]
     # Checked in bounded batches so merged customer groups use their canonical ObjectIDs.
     requested = set()
-    for legacy, row in scoped:
+    for legacy, row in progress_items(scoped, label="Pickups customer references"):
         try:
             sender = party_id(row, "sender")
             if not sender:
@@ -251,7 +253,7 @@ def import_pickups(db, company_id, path, report_path, *, dry_run, include_comple
             existing_ids.add(value)
         for key in {value, item.get("oldID")} - {None, 0}:
             candidates.setdefault(key, []).append(item)
-    for legacy, row in scoped:
+    for legacy, row in progress_items(scoped, label="Pickups validation"):
         try:
             existing = lookup_existing(coll, legacy, candidates=candidates)
             if closed(existing):
@@ -305,7 +307,7 @@ def import_pickups(db, company_id, path, report_path, *, dry_run, include_comple
     try:
         unique_identity_index(coll)
         with db.client.start_session() as session:
-            for entry, doc, row in plan:
+            for entry, doc, row in progress_items(plan, label="Pickups import"):
                 validate_reference_batch(db, "pickup", [doc])
                 try:
                     target, action = session.with_transaction(lambda txn: write_pickup(db, doc, row, session=txn))

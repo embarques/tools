@@ -1,6 +1,8 @@
 """Review all legacy containers and historical sequence evidence before upserts."""
 from __future__ import annotations
 
+from pg2mongo.transfer.progress import progress_items
+
 from collections import defaultdict
 import json
 from pathlib import Path
@@ -81,7 +83,7 @@ def scan_usage(pg, documents):
     for field, sql in (("barcodeSequence", BARCODE_USAGE_SQL), ("deliverySequence", DELIVERY_USAGE_SQL)):
         with pg.cursor(name=f"pg2mongo_{field}_usage") as cursor:
             cursor.execute(sql, (ids,))
-            for row in cursor:
+            for row in progress_items(cursor, label=f"Containers {field} source scan"):
                 key = row["container_id"]
                 stats = usage[key][field]
                 stats["observedCount"] += 1
@@ -101,7 +103,7 @@ def scan_usage(pg, documents):
 def plan_containers(db, rows, pg, report):
     documents = {}
     names = {}
-    for row in rows:
+    for row in progress_items(rows, label="Containers validation"):
         try:
             doc = build_container_doc(row)
             validate_record("container", doc)
@@ -136,7 +138,7 @@ def plan_containers(db, rows, pg, report):
 
     usage = scan_usage(pg, documents)
     plan = []
-    for key, doc in documents.items():
+    for key, doc in progress_items(documents.items(), label="Containers sequence review"):
         target = targets.get(key)
         name = doc["name"].casefold()
         entry = {"legacyContainerId": key, "name": doc["name"],
@@ -201,7 +203,8 @@ def import_containers(db, company_id, pg, path, report_path, *, dry_run):
     # Source and target must remain frozen between preflight and these writes.
     coll = db[cols.CONTAINERS]
     try:
-        for offset in range(0, len(plan), 500):
+        for offset in progress_items(range(0, len(plan), 500), label="Containers import", total=len(plan),
+                                     weight=lambda offset: min(500, len(plan) - offset)):
             batch = plan[offset:offset + 500]
             coll.bulk_write([container_operation(*entry) for entry in batch], ordered=True)
             report["committed"] += len(batch)

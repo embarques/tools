@@ -71,8 +71,7 @@ def user_activity_cmd(ctx, input_path, report_path, approve_anomalies, dry_run, 
         with connect_mongo(settings, verbose=verbose) as client:
             company_id = resolve_company(client, settings)
             result = import_user_activities(client[settings.mongo.db], settings, company_id, batches, manifest, report,
-                dry_run=dry_run, approve_anomalies=approve_anomalies,
-                on_progress=click.echo)
+                dry_run=dry_run, approve_anomalies=approve_anomalies)
         click.echo(f"User Activity: {result['counts']}")
     except (ValueError, OSError, TimeoutError) as exc:
         raise click.ClickException(str(exc)) from exc

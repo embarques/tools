@@ -1,6 +1,8 @@
 """Orchestrate the EMSYS-owned user-activity import; never write audit records here."""
 from __future__ import annotations
 
+from pg2mongo.transfer.progress import progress_items
+
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -245,7 +247,8 @@ def import_user_activities(db, settings, company_id, batches, source_manifest, r
     try:
         # Preview all source files before the first apply. Keep the original
         # input and report separate, including partial commits on API error.
-        for index, batch in enumerate(batches, 1):
+        for index, batch in enumerate(progress_items(batches, label="User activity validation",
+                total=report["sourceCount"], weight=lambda batch: batch.rows), 1):
             entry = batch.metadata()
             report["batches"].append(entry)
             raw = batch.immutable_bytes()
@@ -279,7 +282,8 @@ def import_user_activities(db, settings, company_id, batches, source_manifest, r
         for batch in batches:
             batch.immutable_bytes()
         # Sequential: API index creation finishes in the first apply.
-        for index, (batch, entry) in enumerate(zip(batches, report["batches"]), 1):
+        for index, (batch, entry) in enumerate(progress_items(zip(batches, report["batches"]),
+                label="User activity import", total=report["sourceCount"], weight=lambda pair: pair[0].rows), 1):
             raw = batch.immutable_bytes()
             rows = decode_rows(raw)
             before = existing_activities(db, rows)

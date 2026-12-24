@@ -1,6 +1,8 @@
 """Plan the complete customer extract before writing any customer or alias."""
 from __future__ import annotations
 
+from pg2mongo.transfer.progress import progress_items, TransferProgress
+
 from collections import defaultdict
 import json
 from pathlib import Path
@@ -49,14 +51,14 @@ def customer_groups(rows):
         return key
 
     owners = {}
-    for key, row in rows.items():
+    for key, row in progress_items(rows.items(), label="Customers duplicate review"):
         for contact in contact_keys(row.get("name"), source_phones(row)):
             prior = owners.setdefault(contact, key)
             a, b = root(key), root(prior)
             if a != b:
                 parents[max(a, b)] = min(a, b)
     groups = defaultdict(list)
-    for key in sorted(rows):
+    for key in progress_items(sorted(rows), label="Customers duplicate groups"):
         groups[root(key)].append(rows[key])
     return list(groups.values())
 
@@ -88,7 +90,7 @@ def audit_users(db, rows, report):
 def plan_customers(db, company_id, source, report):
     rows = {}
     errors = report["errors"]
-    for row in source:
+    for row in progress_items(source, label="Customers source validation"):
         try:
             key = legacy_id(row.get("id"))
             if key in rows:
@@ -112,15 +114,15 @@ def plan_customers(db, company_id, source, report):
 
     users = audit_users(db, rows.values(), report)
     targets, direct = {}, defaultdict(set)
-    for target in db[cols.CUSTOMERS].find({}, {"_id": 1, "legacyCustomerId": 1,
-                                              "customerType": 1, "addresses": 1}):
+    for target in progress_items(db[cols.CUSTOMERS].find({}, {"_id": 1, "legacyCustomerId": 1,
+                                              "customerType": 1, "addresses": 1}), label="Customers target scan"):
         target_id = target["_id"]
         targets[target_id] = target
         if target.get("legacyCustomerId"):
             direct[target["legacyCustomerId"]].add(target_id)
 
     mappings = {}
-    for alias in db[MAPPINGS].find({}):
+    for alias in progress_items(db[MAPPINGS].find({}), label="Customers mapping scan"):
         if alias.get("sourceSystem") != SOURCE_SYSTEM or alias.get("companyId") != company_id:
             errors.append({"reason": "Customer mapping belongs to another source or tenant", "legacyCustomerId": alias["_id"]})
             continue
@@ -134,7 +136,7 @@ def plan_customers(db, company_id, source, report):
     ]
     plan, claimed = [], set()
     invalid_types = {entry["legacyCustomerId"] for entry in report["unmappedCustomerTypes"]}
-    for key in sorted(rows):
+    for key in progress_items(sorted(rows), label="Customers validation"):
         row = rows[key]
         entry = {"legacyCustomerIds": [key], "canonicalLegacyCustomerId": key}
         candidates = set(direct[key])
@@ -236,14 +238,19 @@ def import_customers(db, company_id, path, report_path, *, dry_run):
         pass
     try:
         with db.client.start_session() as session:
-            for entry, doc, existing in plan:
+            for entry, doc, existing in progress_items(plan, label="Customers import"):
                 target = session.with_transaction(
                     lambda txn: apply_group(db, company_id, entry, doc, existing, txn))
                 entry["emsysCustomerId"] = str(target)
                 report["committed"] += 1
         expected = {legacy: ObjectId(entry["emsysCustomerId"])
                     for entry, _, _ in plan for legacy in entry["legacyCustomerIds"]}
-        if resolve_customer_ids(db, expected, company_id=company_id) != expected:
+        verification = TransferProgress(label="Customers mapping verification", total=len(expected))
+        verification.announce()
+        with verification:
+            resolved = resolve_customer_ids(db, expected, company_id=company_id,
+                                            on_progress=lambda count: verification.step(amount=count))
+        if resolved != expected:
             raise ValueError("Post-import customer mapping verification failed")
         report["verifiedAliases"] = len(expected)
     finally:

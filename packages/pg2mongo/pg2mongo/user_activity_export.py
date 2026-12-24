@@ -9,6 +9,7 @@ from pathlib import Path
 from psycopg import Error as PostgresError, sql
 
 from pg2mongo.employee_import import write_report
+from pg2mongo.transfer.progress import progress_items
 from pg2mongo.user_activity_import import MAX_BYTES, MAX_ROWS
 
 # PostgreSQL's text extraction preserves numeric amount precision and the
@@ -79,7 +80,7 @@ def _export_user_activities(pg, output_dir, *, source_database, source_schema, s
     encoded, size, previous, first, exported = [], 2, 0, None, 0
     with pg.cursor(name="pg2mongo_user_activity_export") as cursor:
         cursor.execute(export_query + sql.SQL(where + " ORDER BY a.id"), tuple(params))
-        for record in cursor:
+        for record in progress_items(cursor, label="User activity source", total=count):
             row = dict(record)
             source_username = row.pop("source_username", None)
             if not row["user"].strip() and not row["created_by"].strip() and source_username:

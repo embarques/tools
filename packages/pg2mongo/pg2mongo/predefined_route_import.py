@@ -1,6 +1,8 @@
 """Preserve Tenares appointment coverage IDs through EMSYS's catalog API."""
 from __future__ import annotations
 
+from pg2mongo.transfer.progress import progress_items
+
 from collections import Counter
 import hashlib
 import re
@@ -106,7 +108,7 @@ def plan_routes(rows, api, approved_updates=()):
     if unreviewed_approvals:
         report["errors"].append(f"Update approval contains unreviewed IDs: {sorted(unreviewed_approvals)}")
 
-    for row in rows:
+    for row in progress_items(rows, label="Predefined routes validation"):
         entry = {"id": row.get("id"), "status": "invalid", "errors": []}
         report["rows"].append(entry)
         try:
@@ -160,7 +162,7 @@ def import_predefined_routes(api, input_path, report_path, *, dry_run, approved_
     if dry_run:
         return report
 
-    for entry in report["rows"]:
+    for entry in progress_items(report["rows"], label="Predefined routes import"):
         if entry["status"] not in {"wouldCreate", "wouldUpdate"}:
             continue  # Exact reruns are read-only; never remove operator ZIP additions.
         route_id = entry["id"]
