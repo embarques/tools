@@ -1,9 +1,19 @@
 """Resolve legacy customer IDs in bounded batches, never invent Mongo identities."""
 from bson import ObjectId
+import re
 from pg2mongo import collections as cols
 
 
 from pg2mongo.customer_mapping import resolve_customer_ids
+
+
+# Reviewed Tenares source identity -> current seeded chart identity. Money and
+# sourceJournalId stay unchanged; numeric equality alone is never a crosswalk.
+LEGACY_JOURNAL_ACCOUNTS = {
+    (1, 'CASH', 'ASSET'): (1, 'CASH ON HAND', 'ASSET'),
+    (6, 'SALES', 'REVENUE'): (4, 'SALES', 'REVENUE'),
+    (18, 'SALES DISCOUNTS', 'REVENUE'): (3, 'SALES DISCOUNTS', 'CONTRA-REVENUE'),
+}
 
 
 def customer_ids_for_rows(db, rows, *, company_id=None, session=None):
@@ -74,15 +84,39 @@ def validate_reference_batch(db, kind, docs, *, session=None):
 
 def resolve_journal_accounts(db, docs, *, session=None):
     """Use canonical target snapshots; never trust that a numeric ID means the same account."""
-    ids = list({line['_id'] for doc in docs for line in doc['accounts']})
+    ids = list({line['_id'] for doc in docs for line in doc['accounts']}
+               | {target[0] for target in LEGACY_JOURNAL_ACCOUNTS.values()})
+    names = sorted({str(line.get('name') or '').strip() for doc in docs for line in doc['accounts']
+                    if str(line.get('name') or '').strip()})
     found = {}
-    for start in range(0, len(ids), 500):
-        with db[cols.CHART_ACCOUNTS].find({'_id': {'$in': ids[start:start + 500]}},
+    for start in range(0, max(len(ids), len(names)), 500):
+        query = {'$or': [{'_id': {'$in': ids[start:start + 500]}},
+                        {'name': {'$in': [re.compile('^' + re.escape(name) + '$', re.I)
+                                         for name in names[start:start + 500]]}}]}
+        with db[cols.CHART_ACCOUNTS].find(query,
                 {'_id': 1, 'name': 1, 'type': 1, 'nonPosting': 1}, session=session, max_time_ms=60000) as cursor:
             found.update({item['_id']: item for item in cursor})
     for doc in docs:
         for line in doc['accounts']:
+            identity = (line['_id'], str(line.get('name') or '').strip().upper(),
+                        str(line.get('type') or '').strip().upper())
+            reviewed = LEGACY_JOURNAL_ACCOUNTS.get(identity)
+            if reviewed:
+                candidate = found.get(reviewed[0])
+                if (not candidate or candidate.get('nonPosting')
+                    or (candidate.get('name'), candidate.get('type')) != reviewed[1:]):
+                    raise ValueError(f"Journal account {line['_id']} reviewed target chart mapping is unavailable")
+                line['_id'], line['name'], line['type'] = reviewed
             target = found.get(line['_id'])
+            name, kind = (str(line.get(key) or '').strip().upper() for key in ('name', 'type'))
+            if name and kind and (not target or str(target.get('name', '')).strip().upper() != name
+                                  or str(target.get('type', '')).strip().upper() != kind):
+                matches = [item for item in found.values() if not item.get('nonPosting')
+                           and str(item.get('name', '')).strip().upper() == name
+                           and str(item.get('type', '')).strip().upper() == kind]
+                if len(matches) != 1:
+                    raise ValueError(f"Journal account {line['_id']} requires one matching posting name/type; map it explicitly")
+                target = matches[0]
             if not target or target.get('nonPosting') or not target.get('name') or not target.get('type'):
                 raise ValueError(f"Journal account {line['_id']} is missing or is not a posting account")
             for key in ('name', 'type'):
@@ -90,3 +124,4 @@ def resolve_journal_accounts(db, docs, *, session=None):
                 if source and source != str(target[key]).strip().upper():
                     raise ValueError(f"Journal account {line['_id']} {key} differs from the target chart; map it explicitly")
                 line[key] = target[key]
+            line['_id'] = int(target['_id'])

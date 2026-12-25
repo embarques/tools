@@ -110,12 +110,13 @@ def test_journal_state_is_initial_only_and_bank_approvals_are_not_invented():
     ])
     upsert_invoice_journals(client, 'fixture', ObjectId(), docs, invoice_doc={'branch': {'_id': 1}})
     update = client['fixture']['journals'].update_one.call_args.args[1]
-    assert 'version' not in update['$set']
+    assert '$set' not in update
     assert update['$setOnInsert']['version'] == 1
-    assert update['$set']['clearanceStatus'] == 'NOT_REQUIRED'
-    assert update['$set']['invoicePaymentApplied'] is True
-    assert update['$set']['clearingRequired'] is False
-    assert 'reconciledAt' not in update['$set'] and 'clearedAt' not in update['$set']
+    assert update['$setOnInsert']['clearanceStatus'] == 'NOT_REQUIRED'
+    assert update['$setOnInsert']['invoicePaymentApplied'] is True
+    assert update['$setOnInsert']['clearingRequired'] is False
+    assert update['$setOnInsert']['reconciledAt'] is None
+    assert update['$setOnInsert']['clearedAt'] is None
 
 
 def test_pickup_resync_keeps_existing_id_out_of_set():

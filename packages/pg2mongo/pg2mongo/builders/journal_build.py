@@ -99,7 +99,12 @@ def build_journal_transactions(rows):
         # Receipt amount excludes receivable/discount debits in INITIAL-PAYMENT.
         # The API stores the customer's payment, not total balanced ledger turnover.
         receipt = doc['transactionType'] in {'PAYMENT', 'INITIAL-PAYMENT'}
-        receipt_amount = sum((cents(a['debit']) for a in accounts if a['_id'] not in {2, 3}), Decimal(0))
+        def receipt_account(account):
+            name = account['name'].strip().upper()
+            if name:
+                return name not in {'ACCOUNTS RECEIVABLE', 'SALES DISCOUNTS'}
+            return account['_id'] not in {2, 3}
+        receipt_amount = sum((cents(a['debit']) for a in accounts if receipt_account(a)), Decimal(0))
         doc['transactionAmount'] = float(receipt_amount if receipt else debit)
         doc['transactionBalance'] = 0.0
         doc['version'] = 1

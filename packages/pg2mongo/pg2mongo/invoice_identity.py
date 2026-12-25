@@ -8,7 +8,7 @@ from bson import ObjectId
 from pymongo import ReturnDocument
 
 from pg2mongo import collections as cols
-from pg2mongo.contract import validate_record
+from pg2mongo.contract import validate_record, validate_historical_detail
 from pg2mongo.references import validate_reference_batch
 from pg2mongo.replay import require_same_fields, require_same_money
 
@@ -34,7 +34,7 @@ def number_pattern(value):
 def existing_invoice(db, legacy_id, number, *, session=None):
     matches = list(db[cols.INVOICES].find(
         {"$or": [{"legacyInvoiceId": legacy_id}, {"oldID": legacy_id},
-                 {"number": number_pattern(number)}]},
+                 {"number": number}]},
         {key: 1 for key in ("_id", "legacyInvoiceId", "oldID", "number", "invoiceDetails", "receivedBy",
                             "supervisor", "dailyRoute", "dailyRouteId", "receiverSignatures", "receiverSignature",
                             "cost", "payment", "discount", "balance", "surcharge", "registration", "isVoid",
@@ -133,10 +133,8 @@ class SnapshotDirectory:
                                                   piece["status"]["_id"], piece["status"]["name"]))
                 if piece.get("delivery"):
                     delivery = self.resolve(cols.DELIVERIES, piece["delivery"])
-                    target = self.ids[cols.DELIVERIES][delivery["_id"]]
-                    target_container = (target.get("container") or {}).get("_id")
-                    if target_container and target_container != piece["container"]["_id"]:
-                        raise ValueError(f"Barcode {piece['number']} delivery belongs to another container")
+                    # Historical moves retain the original delivery assignment.
+                    # Resolve both actual owners without rewriting source history.
                     piece["delivery"] = delivery
 
 
@@ -227,7 +225,7 @@ def bind_details(db, invoice_id, number, details, *, session=None):
         for field in ("createdAt", "updatedAt"):
             if field not in detail and field in previous:
                 detail[field] = previous[field]
-        validate_record("detail", detail)
+        validate_historical_detail(detail)
         refs.append({"_id": detail["_id"]})
     piece_ids = [p["barcodeId"] for p, _ in pieces]
     if len(set(piece_ids)) != len(piece_ids):

@@ -10,6 +10,7 @@ from typing import Optional
 
 import click
 from pymongo import UpdateOne
+from psycopg import sql
 
 from pg2mongo.builders.delivery_build import build_delivery_doc
 from pg2mongo import collections as cols
@@ -34,7 +35,7 @@ SELECT
     helper2_id,
     helper2_name
 FROM vwdelivery_api
-WHERE delivery_date::date BETWEEN %s AND %s
+WHERE delivery_date::date BETWEEN %s AND %s OR id = ANY(%s)
 ORDER BY id
 """
 
@@ -76,6 +77,7 @@ def delivery_cmd(
     verbose: int,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    required_ids=None,
 ):
     """
     Transfer delivery records from Postgres → MongoDB (deliveries collection).
@@ -109,7 +111,9 @@ def delivery_cmd(
 
         # 2) Run query
         with pg_conn.cursor() as cur:
-            cur.execute(DELIVERY_SQL, (start, end))
+            query = sql.SQL(DELIVERY_SQL.replace('FROM vwdelivery_api', 'FROM {}')).format(
+                sql.Identifier(settings.postgres.schema_name, 'vwdelivery_api'))
+            cur.execute(query, (start, end, list(required_ids or [])))
             rows = cur.fetchall()
 
         total_rows = len(rows)

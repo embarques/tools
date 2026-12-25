@@ -121,7 +121,7 @@ def test_detail_reimport_preserves_ids_and_writes_both_barcode_locations(monkeyp
     item = details.build_invoice_detail_doc(20, {'description': 'Box', 'quantity': 2, 'price': 10, 'amount': 20, 'labels': 1})
     piece = details.build_barcode_doc({'barcode.number': 'LBL-50', 'barcode.id': 50, 'barcode.status_id': 1, 'barcode.status_name': 'ALM-NY'})
     item['barcodes'] = [piece]
-    prior = {'_id': detail_id, 'legacyDetailId': 20, 'invoice': {'_id': invoice_id},
+    prior = {**item, '_id': detail_id, 'legacyDetailId': 20, 'invoice': {'_id': invoice_id},
              'barcodes': [{**piece, 'barcodeId': barcode_id}]}
     cat = {**piece, '_id': 99, 'barcodeId': barcode_id, 'invoice': {'_id': invoice_id}}
     db = MagicMock()
@@ -140,10 +140,10 @@ def test_detail_reimport_preserves_ids_and_writes_both_barcode_locations(monkeyp
         written = line.update_one.call_args.args[1]['$set']
         assert written['invoice'] == {'_id': invoice_id, 'number': 'INV1'}
         assert written['barcodes'][0]['barcodeId'] == barcode_id
-        catalog = labels.replace_one.call_args.args[1]
+        catalog = labels.update_one.call_args.args[1]['$set']
         assert catalog['invoice'] == written['invoice']
-        assert catalog['_id'] == 99 and written['barcodes'][0]['_id'] == 50
-        assert labels.replace_one.call_args.kwargs['session'] is session
+        assert labels.update_one.call_args.args[0]['_id'] == 99 and written['barcodes'][0]['_id'] == 50
+        assert labels.update_one.call_args.kwargs['session'] is session
         assert mapping['barcodes'][0]['barcodeId'] == str(barcode_id)
         api.validate_document('detail', written)
 
@@ -168,10 +168,11 @@ def test_journal_write_uses_canonical_invoice_and_customer_refs():
                             'sender': {'_id': customer_id, 'name': 'Sender'}, 'branch': {'_id': 1}})
     query, update = coll.update_one.call_args.args
     assert query == {'sourceSystem': 'pg2mongo', 'sourceId': 'journal-transaction:8'}
-    assert update['$set']['invoice']['_id'] == invoice_id
-    assert update['$set']['customer'] == {'_id': customer_id, 'name': 'Sender'}
+    assert update['$setOnInsert']['invoice']['_id'] == invoice_id
+    assert update['$setOnInsert']['customer'] == {'_id': customer_id, 'name': 'Sender'}
     assert coll.update_one.call_args.kwargs['session'] is session
-    api.validate_document('journal', update['$set'])
+    assert '$set' not in update
+    api.validate_document('journal', update['$setOnInsert'])
 
 
 def test_all_import_collection_names_exist_in_api():
@@ -180,6 +181,9 @@ def test_all_import_collection_names_exist_in_api():
     text = (api.api_path() / 'internal/database/collections.go').read_text()
     names = set(re.findall(r'=\s*"([a-z_]+)"', text))
     for key, value in vars(collections).items():
+        if key == 'CHART_ACCOUNT_POSTED_FIELD':
+            assert re.search(r'ChartAccountPostedField\s*=\s*"' + re.escape(value) + '"', text)
+            continue
         if key.isupper() and key != 'INVOICE_DETAILS_FIELD':
             assert value in names, (key, value)
 

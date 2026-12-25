@@ -81,8 +81,9 @@ def test_invoice_repeat_and_rollback_with_real_transactions(target):
     # Failure after header/detail writes must roll the entire invoice back.
     db.accounts.update_one({'_id': 1}, {'$set': {'nonPosting': True}})
     with pytest.raises(ValueError, match='posting account'):
-        process(dict(row, cost=20, balance=10))
+        process(dict(row, paid_region='rollback-fixture'))
     assert db.invoices.find_one({})['cost'] == 10
+    assert db.invoices.find_one({})['paidRegion'] == ''
     assert db.invoice_details.find_one({})['_id'] == before['_id']
     assert db.barcodes.find_one({})['barcodeId'] == barcode['barcodeId']
     db.accounts.update_one({'_id': 1}, {'$set': {'nonPosting': False}})
@@ -180,3 +181,57 @@ def test_model_audit_allows_api_pending_invoice_without_detail_references(target
     _, db = target
     db.invoices.insert_one({'number': 'PENDING-1', 'registration': 'PENDING', 'invoiceDetails': []})
     assert audit_models(db) == []
+
+
+def test_exact_historical_number_variants_keep_distinct_source_identities(target):
+    from pg2mongo.invoice_identity import existing_invoice
+    _, db = target
+    db.invoices.create_index('number',unique=True)
+    one,two = ObjectId(),ObjectId()
+    db.invoices.insert_many([{'_id':one,'legacyInvoiceId':101,'number':'TEST-101'},
+                             {'_id':two,'legacyInvoiceId':102,'number':' TEST-101'}])
+    for _ in range(2):
+        assert existing_invoice(db,101,'TEST-101')['_id'] == one
+        assert existing_invoice(db,102,' TEST-101')['_id'] == two
+    assert db.invoices.count_documents({}) == 2
+    with pytest.raises(ValueError,match='different or native'):
+        existing_invoice(db,999,'TEST-101')
+
+
+def test_historical_moved_barcode_keeps_delivery_and_container_owners(target):
+    from pg2mongo.invoice_identity import SnapshotDirectory
+    _, db = target
+    db.containers.insert_many([{'_id':1,'name':'1-26'},{'_id':2,'name':'2-26'}])
+    db.barcode_statuses.insert_one({'_id':1,'name':'ALM-NY'})
+    db.deliveries.insert_one({'_id':10,'name':'1-2-26','container':{'_id':2}})
+    piece = {'number':'TEST-BARCODE-1','container':{'_id':1,'name':'1-26'},
+             'delivery':{'_id':10,'name':'1-2-26'},'status':{'_id':1,'name':'ALM-NY'}}
+    SnapshotDirectory(db).pieces([{'barcodes':[piece]}],{})
+    assert piece['container']['_id'] == 1
+    assert piece['delivery']['_id'] == 10
+
+
+def test_custom_posting_account_lock_is_atomic_and_replay_safe(target):
+    from pg2mongo.builders.journal_sync import upsert_invoice_journals
+    client,db=target
+    db.accounts.insert_many([{'_id':1,'name':'CASH ON HAND','type':'ASSET'},
+                              {'_id':31,'name':'CUSTOM RECEIVABLE','type':'ASSET'}])
+    db.branches.insert_one({'_id':1})
+    stamp=datetime(2026,11,1,tzinfo=timezone.utc)
+    common={'transaction_id':7,'transaction_type_description':'PAYMENT','trans_date':stamp,'branch_id':1}
+    journals=build_journal_transactions([dict(common,id=1,account_chart_id=1,debit=10),
+                                         dict(common,id=2,account_chart_id=31,credit=10)])
+    invoice_id=ObjectId()
+    def write(session):
+        upsert_invoice_journals(client,db.name,invoice_id,journals,session=session,invoice_doc={'branch':{'_id':1}})
+    with client.start_session() as session:
+        with pytest.raises(RuntimeError,match='force rollback'):
+            with session.start_transaction():
+                write(session)
+                raise RuntimeError('force rollback')
+    assert db.journals.count_documents({})==0
+    assert 'hasPostedJournal' not in db.accounts.find_one({'_id':31})
+    for _ in range(2):
+        with client.start_session() as session,session.start_transaction():write(session)
+    assert db.journals.count_documents({})==1
+    assert db.accounts.find_one({'_id':31})['hasPostedJournal'] is True

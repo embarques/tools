@@ -20,6 +20,7 @@ from pg2mongo.employee_import import operations_arguments, operations_environmen
 MAX_ROWS = 1000
 MAX_BYTES = 16 << 20
 ANOMALIES = ("missingDescription", "missingEntityId", "unresolvedActor")
+BLOCKING_ANOMALIES = ("missingDescription", "unresolvedActor")
 
 
 class JsonInteger(int):
@@ -272,12 +273,15 @@ def import_user_activities(db, settings, company_id, batches, source_manifest, r
                 counts[field] += preview[field]
             if on_progress:
                 on_progress(f"Preview activity batch {index}/{len(batches)}")
-        report["requiresAnomalyApproval"] = any(counts[field] for field in ANOMALIES)
+        # Legacy login, status and free-text events do not always identify a
+        # document. Preserve them without fabricating links or dropping history.
+        report["requiresAnomalyApproval"] = any(counts[field] for field in BLOCKING_ANOMALIES)
+        report["informationalFindings"] = {"missingEntityId": counts["missingEntityId"]}
         write_report(report_path, report)
         if dry_run:
             return report
         if report["requiresAnomalyApproval"] and not approve_anomalies:
-            raise ValueError("Review missing descriptions/entity IDs/unresolved actors; then pass --approve-anomalies")
+            raise ValueError("Review missing descriptions or unresolved source actors; then pass --approve-anomalies")
         # Recheck the whole frozen snapshot before the first write.
         for batch in batches:
             batch.immutable_bytes()

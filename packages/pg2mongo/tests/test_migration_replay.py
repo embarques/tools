@@ -28,7 +28,8 @@ def test_customer_replay_does_not_restore_a_balance_changed_after_review():
 
 def test_customer_replay_preserves_balance_and_creation_audit_fields():
     db = MagicMock()
-    customer = db[cols.CUSTOMERS]
+    customer, mappings = MagicMock(), MagicMock()
+    db.__getitem__.side_effect = {cols.CUSTOMERS: customer, 'legacy_customer_id_mappings': mappings}.__getitem__
     target = ObjectId()
     customer.find_one.return_value = {"_id": target, "legacyCustomerId": 9, "accountBalance": 50}
     customer.update_one.return_value.matched_count = 1

@@ -15,14 +15,14 @@ import click
 
 from pg2mongo import collections as cols
 from pg2mongo.builders.invoice_build import build_invoice_doc
-from pg2mongo.builders.invoice_detail_build import load_invoice_details, source_id
+from pg2mongo.builders.invoice_detail_build import load_invoice_details, source_id, invoice_source_batches
 from pg2mongo.builders.journal_sync import (
     load_journals_by_invoice, upsert_invoice_journals, journal_for_invoice, review_journal_replay,
 )
 from pg2mongo.builders.income_statement_sync import (
     collect_income_statement_ids_from_journals, sync_income_statements_by_ids,
 )
-from pg2mongo.contract import validate_record
+from pg2mongo.contract import validate_record, validate_historical_invoice
 from pg2mongo.employee_import import write_report
 from pg2mongo.employee_mapping import employee_mappings
 from pg2mongo.invoice_identity import SnapshotDirectory, bind_details, existing_invoice, printed_key, write_details, review_invoice_finances
@@ -164,6 +164,7 @@ def import_invoices(pg, db, company_id, start, end, report_path, select_sql, *,
             report["uniqueInvoiceNumberIndexes"] = number_indexes
             if not number_indexes:
                 report["errors"].append({"reason": "Missing unique invoice-number index; run the API tenant migration before import"})
+                return report
             counts.update({"sourceHeaders": 0, "sourceDetails": 0, "sourceBarcodes": 0,
                            "journalTransactions": 0, "plannedInvoices": 0, "zeroDetailInvoices": 0})
             journals = load_journals_by_invoice(pg, start, end, db=db, company_id=company_id,
@@ -177,7 +178,7 @@ def import_invoices(pg, db, company_id, start, end, report_path, select_sql, *,
                     raise ValueError("Selected journals reference absent source income statements")
             with pg.cursor(name="pg2mongo_invoice_headers") as cursor:
                 cursor.execute(select_sql, (start, end))
-                for row in progress_items(cursor, label="Invoices validation",
+                for row, detail_rows in progress_items(invoice_source_batches(pg, cursor, limit=limit), label="Invoices validation",
                         total=min(limit, counts["eligibleInvoices"]) if limit else counts["eligibleInvoices"]):
                     if limit and counts["sourceHeaders"] >= limit:
                         break
@@ -187,7 +188,8 @@ def import_invoices(pg, db, company_id, start, end, report_path, select_sql, *,
                     try:
                         source_id(legacy, "invoice ID")
                         number = str(row.get("number") or "")
-                        key = printed_key(number)
+                        printed_key(number)  # Validate presence; keep exact legacy spelling as identity.
+                        key = number
                         if legacy in source_invoice_ids or key in source_numbers:
                             raise ValueError("Duplicate source invoice ID or number")
                         source_invoice_ids.add(legacy)
@@ -213,11 +215,11 @@ def import_invoices(pg, db, company_id, start, end, report_path, select_sql, *,
                                     raise ValueError(f"{party} type conflicts with canonical tenant customer")
                                 header[party]["customerType"] = expected_type
                         header["legacyInvoiceId"] = legacy
-                        validate_record("invoice", header)
+                        validate_historical_invoice(header)
                         if target:
                             review_invoice_finances(target, header)
                         validate_reference_batch(db, "invoice", [header])
-                        details = load_invoice_details(pg, legacy, digest=digest)
+                        details = load_invoice_details(pg, legacy, digest=digest, rows=detail_rows)
                         counts["sourceDetails"] += len(details)
                         if not details:
                             counts["zeroDetailInvoices"] += 1

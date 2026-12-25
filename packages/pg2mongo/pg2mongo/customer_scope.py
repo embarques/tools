@@ -22,6 +22,24 @@ ORDER BY v.time_modified ASC, v.id ASC
 """
 
 
+def invoice_delivery_ids(settings, invoice_window, *, limit=0):
+    """Include actual delivery dependencies even when their dates follow cutoff."""
+    if invoice_window is None:
+        return []
+    query = sql.SQL('''SELECT DISTINCT d."barcode.delivery_id" AS id FROM {details} d
+        JOIN (SELECT id FROM {invoices} WHERE is_void=FALSE AND registration='completed'
+              AND time_modified BETWEEN %s AND %s ORDER BY time_modified,id LIMIT %s) i
+          ON d.invoice_id=i.id WHERE d."barcode.delivery_id" IS NOT NULL''').format(
+        details=sql.Identifier(settings.postgres.schema_name, 'vwinvoice_details_api'),
+        invoices=sql.Identifier(settings.postgres.schema_name, 'vwinvoice_api'))
+    with connect_postgres(settings) as connection:
+        connection.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        connection.execute("SET LOCAL statement_timeout='60s'")
+        with connection.cursor() as cursor:
+            cursor.execute(query, (*invoice_window, limit or None))
+            return sorted({legacy_id(row['id']) for row in cursor if row['id']})
+
+
 def pickup_customer_ids(rows, *, include_completed=False, start=None, end=None):
     if start and end and start > end:
         raise ValueError("Pickup start date must not follow end date")

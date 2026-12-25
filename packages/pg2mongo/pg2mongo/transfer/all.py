@@ -13,7 +13,7 @@ from pg2mongo.transfer.customer import customer_cmd, customer_input
 from pg2mongo.transfer.delivery import delivery_cmd
 from pg2mongo.transfer.employee import employee_cmd, employee_input
 from pg2mongo.transfer.common import resolve_settings_from_ctx, get_date_window
-from pg2mongo.customer_scope import full_customer_scope
+from pg2mongo.customer_scope import full_customer_scope, invoice_delivery_ids
 from pg2mongo.clients import connect_mongo
 from pg2mongo.employee_mapping import resolve_company
 from pg2mongo.transfer.income_statement import income_statement_cmd
@@ -257,7 +257,9 @@ def all_cmd(
             verbose=verbose,
         )
 
-        if entity == "predefined-route":
+        if entity == "delivery":
+            kwargs['required_ids'] = invoice_delivery_ids(settings, invoice_window, limit=limit)
+        elif entity == "predefined-route":
             kwargs.update(input_path=route_input_path, report_path=route_report, approved_updates=approved_route_updates)
         elif entity == "employee":
             kwargs.update(input_path=employee_input_path, report_path=employee_report)
@@ -300,7 +302,7 @@ def all_cmd(
         if limit:
             click.echo(f"Limited import: after completing all dependent records, run emsys-cli db migrate --company {company_id}")
         else:
-            click.echo("Reconciling tenant fields, indexes and container sequences using EMSYS API CLI")
+            click.echo("Reconciling tenant fields, indexes and container sequences using the native Rust CLI")
             try:
                 from pg2mongo.container_import import migrate_tenant
                 migrate_tenant(settings, company_id)
