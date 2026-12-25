@@ -44,7 +44,7 @@ def container_cmd(ctx, input_path, report_path, start_date, end_date, limit, dry
             company_id = resolve_company(client, settings)
             with connect_postgres(settings, verbose=verbose) as pg:
                 result = import_containers(client[settings.mongo.db], company_id, pg, path,
-                                           report_path, dry_run=dry_run)
+                                           report_path, dry_run=dry_run, source_schema=settings.postgres.schema_name)
         click.echo(f"Containers: {result['counts']}; committed={result['committed']}")
         if result["blocked"]:
             raise click.ClickException("Review findings block container writes.")

@@ -11,6 +11,7 @@ from pg2mongo import collections as cols
 from pg2mongo.builders.income_statement_build import build_income_statement_doc
 from pg2mongo.transfer.progress import TransferProgress
 from pg2mongo.utils import pg_row_to_dict
+from pg2mongo.replay import require_same_fields
 
 
 INCOME_STATEMENT_SELECT_SQL = """
@@ -121,15 +122,20 @@ def upsert_income_statements(
                 else:
                     click.secho(msg, fg="yellow")
             continue
-        ops.append(
-            UpdateOne(
-                {"_id": doc["_id"]},
-                {"$set": doc, "$unset": {"supervisor": "", **{key: "" for key in ("container", "delivery") if key not in doc}}},
-                upsert=True,
-            )
-        )
-
     validate_reference_batch(mongo_client[mongo_db_name], "income_statement", documents)
+    # Review all existing statements before writing this batch. Historical totals
+    # and closeout state are insert-only; a replay must never reopen a closeout.
+    for offset in range(0, len(documents), 500):
+        chunk = documents[offset:offset + 500]
+        with coll.find({"_id": {"$in": [doc["_id"] for doc in chunk]}}) as cursor:
+            existing = {doc["_id"]: doc for doc in cursor}
+        for doc in chunk:
+            if doc["_id"] in existing:
+                require_same_fields(existing[doc["_id"]], doc,
+                    ("summaryTotal", "status", "date", "rate", "currency", "branch", "container", "delivery"),
+                    f"Income statement {doc['_id']}")
+            if not dry_run:
+                ops.append(UpdateOne({"_id": doc["_id"]}, {"$setOnInsert": doc}, upsert=True))
     if not dry_run and ops:
         coll.bulk_write(ops, ordered=False)
         if verbose:

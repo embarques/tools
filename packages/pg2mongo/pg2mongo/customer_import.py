@@ -17,6 +17,7 @@ from pg2mongo.customer_mapping import MAPPINGS, SOURCE_SYSTEM, resolve_customer_
 from pg2mongo.employee_import import write_report
 from pg2mongo.contract import validate_historical_customer
 from pg2mongo.phones import normalize_phone_number
+from pg2mongo.replay import require_same_money
 
 PLACEHOLDERS = {"", "unknown", "n/a", "na", "none", "null", "sin nombre", "no name", "?", "-"}
 
@@ -122,7 +123,7 @@ def plan_customers(db, company_id, source, report):
                                  weight=lambda offset: min(500, len(ordered) - offset)):
         chunk = ordered[offset:offset + 500]
         for target in db[cols.CUSTOMERS].find({"legacyCustomerId": {"$in": chunk}},
-                {"_id": 1, "legacyCustomerId": 1, "customerType": 1, "addresses": 1}):
+                {"_id": 1, "legacyCustomerId": 1, "customerType": 1, "addresses": 1, "accountBalance": 1}):
             target_id = target["_id"]
             targets[target_id] = target
             if target.get("legacyCustomerId"):
@@ -176,6 +177,8 @@ def plan_customers(db, company_id, source, report):
                 continue
             doc = build_customer_doc(row, users, existing=existing)
             validate_historical_customer(doc)
+            if existing:
+                require_same_money(existing, doc, ("accountBalance",), f"Customer {key}")
         except (ValueError, TypeError, KeyError) as exc:
             errors.append({**entry, "reason": str(exc)})
             continue
@@ -189,7 +192,12 @@ def apply_group(db, company_id, entry, doc, existing, session):
     canonical = entry["canonicalLegacyCustomerId"]
     target = existing["_id"] if existing else ObjectId()
     if existing:
-        fields = {key: value for key, value in doc.items() if key != "receivers"}
+        current = customers.find_one({"_id": target, "legacyCustomerId": canonical}, session=session)
+        if not current:
+            raise ValueError(f"Customer disappeared since review: {canonical}")
+        require_same_money(current, doc, ("accountBalance",), f"Customer {canonical}")
+        fields = {key: value for key, value in doc.items()
+                  if key not in ("receivers", "accountBalance", "createdAt", "createdBy")}
         # Keep existing portal metadata; remove obsolete import-only fields.
         result = customers.update_one(
             {"_id": target, "legacyCustomerId": canonical, "customerType": doc["customerType"]},

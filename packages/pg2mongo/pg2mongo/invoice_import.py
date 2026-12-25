@@ -16,14 +16,16 @@ import click
 from pg2mongo import collections as cols
 from pg2mongo.builders.invoice_build import build_invoice_doc
 from pg2mongo.builders.invoice_detail_build import load_invoice_details, source_id
-from pg2mongo.builders.journal_sync import load_journals_by_invoice, upsert_invoice_journals
+from pg2mongo.builders.journal_sync import (
+    load_journals_by_invoice, upsert_invoice_journals, journal_for_invoice, review_journal_replay,
+)
 from pg2mongo.builders.income_statement_sync import (
     collect_income_statement_ids_from_journals, sync_income_statements_by_ids,
 )
 from pg2mongo.contract import validate_record
 from pg2mongo.employee_import import write_report
 from pg2mongo.employee_mapping import employee_mappings
-from pg2mongo.invoice_identity import SnapshotDirectory, bind_details, existing_invoice, printed_key, write_details
+from pg2mongo.invoice_identity import SnapshotDirectory, bind_details, existing_invoice, printed_key, write_details, review_invoice_finances
 from pg2mongo.money import cents
 from pg2mongo.references import customer_ids_for_rows, resolve_journal_accounts, validate_reference_batch
 
@@ -102,13 +104,7 @@ def journal_preflight(db, journals, invoice_id, header, source):
             raise ValueError(f"Duplicate journal source key {transaction['sourceId']}")
         if matches:
             current = matches[0]
-            owner = (current.get("invoice") or {}).get("_id")
-            if owner != invoice_id or current.get("version", 1) > 1 or current.get("pendingChange") or (
-                current.get("clearingRequired") or current.get("transactionStatus", "ACTIVE") != "ACTIVE"
-                or current.get("reconciliationStatus") == "RECONCILED" or current.get("clearanceStatus") == "CLEARED"
-                or any(current.get(key) for key in ("clearedAt", "reconciledAt", "voidedAt", "reversedAt"))
-            ):
-                raise ValueError(f"Journal {transaction['sourceId']} has conflicting ownership or lifecycle activity")
+            review_journal_replay(current, journal_for_invoice(transaction, invoice_id, header))
     receipt_groups = defaultdict(lambda: cents(0))
     for journal in journals:
         if journal["transactionType"] in ("PAYMENT", "INITIAL-PAYMENT"):
@@ -218,6 +214,8 @@ def import_invoices(pg, db, company_id, start, end, report_path, select_sql, *,
                                 header[party]["customerType"] = expected_type
                         header["legacyInvoiceId"] = legacy
                         validate_record("invoice", header)
+                        if target:
+                            review_invoice_finances(target, header)
                         validate_reference_batch(db, "invoice", [header])
                         details = load_invoice_details(pg, legacy, digest=digest)
                         counts["sourceDetails"] += len(details)
@@ -326,7 +324,9 @@ def apply_invoice(db, record, session):
     if record["existing"]:
         if not owned or owned["_id"] != invoice_id:
             raise ValueError("Invoice changed after preflight")
-        fields = {k: v for k, v in header.items() if k != "invoiceDetails"}
+        review_invoice_finances(owned, header)
+        fields = {k: v for k, v in header.items() if k not in (
+            "invoiceDetails", "cost", "payment", "discount", "balance", "surcharge", "createdAt", "createdBy")}
         obsolete = {"oldID": "", "driver": "", "employee": "", "user": "", "invoice_details": ""}
         if owned.get("receivedBy"):
             # Existing ownership review permits only a redundant legacy employee snapshot.

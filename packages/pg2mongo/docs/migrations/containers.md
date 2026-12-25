@@ -33,12 +33,23 @@ omitted. Non-null business dates are stored at midnight UTC.
 
 ## Sequence evidence
 
-The complete date-independent scan uses the frozen Postgres invoice-detail
-barcode and delivery views. For issued barcode numbers, it uses the issuing
-invoice's container and branch prefix plus the container-prefix and piece-number
-format used by the API. Delivery numbers must match `<sequence>-<designation>`.
-The highest recognized issued sequence is used, never the row count or a
-global barcode/delivery ID.
+The complete date-independent scan reads PostgreSQL `barcode` and `delivery`
+records directly, including records whose original invoice/detail no longer
+exists. It uses each record's own `container_id` and stored per-container
+`gen_num`. These are the source's generated sequences, not global row IDs or
+record counts. Unprinted rows with a reserved `gen_num` also protect that counter.
+
+Printed numbers are checked against known source branch prefixes and container
+names. When a label or delivery retains an old name/prefix after reassignment,
+the importer reserves the printed sequence in that original namespace as well
+as respecting the assigned container's source sequence. Historical formatting is
+reported without treating a valid stored `gen_num` as missing evidence. If both
+stored and decoded evidence exist, the higher observed value is retained.
+
+Out-of-range stored sequences still block writes. A number with neither a valid
+stored sequence nor a recognized printed namespace still requires a reviewed
+source high-water mark; this check is not removed. No printed label or delivery
+number is changed. Reads use the configured PostgreSQL schema and bounded cursors.
 
 A richer source extract may include documented, reviewed high-water marks in
 `barcodeSequence` and `deliverySequence` (snake_case aliases accepted). These
@@ -54,13 +65,13 @@ existing counters are retained and new containers start at zero.
 
 ## After the dependent imports
 
-Use the EMSYS Go operations CLI version with the delivered-barcode delete guard.
-The unlimited `pg2mongo transfer all` runs the API migration automatically after
+Use the native Rust EMSYS CLI installed with `make install-cli`.
+The unlimited `pg2mongo transfer all` runs the Rust tenant migration automatically after
 all records are transferred. Standalone and limited imports require this step
 after importing the rest of the dependent records:
 
 ```bash
-emsys-cli db migrate --company <companyObjectID>
+emsys-cli --config ./db.toml db migrate --company <companyObjectID>
 ```
 
 This promotes remaining aliases, installs the API-managed indexes and reconciles
