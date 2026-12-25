@@ -144,7 +144,7 @@ def import_invoice_descriptions(api, input_path, report_path, *, dry_run, exclus
         return report
 
     for entry in progress_items(report["rows"], label="Invoice descriptions import"):
-        if entry["status"] == "excluded":
+        if entry["status"] in {"excluded", "unchanged"}:
             continue
         payload = {key: entry[key] for key in ("id", "name", "price")}
         try:

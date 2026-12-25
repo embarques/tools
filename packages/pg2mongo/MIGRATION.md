@@ -30,6 +30,10 @@ Use `pg2mongo transfer customer` separately when you want the entire customer ca
 For a retry, keep the same date window and snapshot directory. For a new source
 cutoff, choose a fresh `transfer.snapshot_dir` in the same private `db.toml`.
 
+For an exact retry, retain the original end date rather than expanding it to a
+new day. See [rerun safety by importer](RERUN_SAFETY.md): identities are reused,
+existing financial values are preserved, and conflicts stop for reconciliation.
+
 ## Detailed setup
 
 Rehearse on a disposable tenant first. Freeze and back up the source and target; keep legacy sync and staff writes off until validated.

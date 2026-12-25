@@ -12,6 +12,33 @@ from pg2mongo.employee_mapping import map_employee_rows
 from pg2mongo import collections as cols
 from pg2mongo.builders.journal_build import build_journal_transactions
 from pg2mongo.utils import pg_row_to_dict
+from pg2mongo.replay import require_same_fields
+
+
+def journal_for_invoice(template, invoice_id, invoice_doc):
+    doc = dict(template)
+    doc["invoice"] = {"_id": invoice_id}
+    if invoice_doc:
+        doc["invoice"].update({key: invoice_doc[key] for key in ("number", "cost", "payment", "balance") if key in invoice_doc})
+        sender = invoice_doc.get("sender")
+        if sender:
+            doc["customer"] = {key: sender[key] for key in ("_id", "name") if key in sender}
+        if not doc.get("branch") and invoice_doc.get("branch"):
+            doc["branch"] = dict(invoice_doc["branch"])
+    return doc
+
+
+def review_journal_replay(current, doc):
+    if (current.get('pendingChange') or current.get('clearingRequired') or current.get('version', 1) > 1
+        or current.get('transactionStatus', 'ACTIVE') != 'ACTIVE'
+        or current.get('reconciliationStatus') == 'RECONCILED'
+        or current.get('clearanceStatus') == 'CLEARED'
+        or any(current.get(key) for key in ('reconciledAt', 'clearedAt', 'voidedAt', 'reversedAt'))):
+        raise ValueError(f"Journal {doc['sourceId']} has application lifecycle activity; offline import cannot replace it")
+    ignored = {'version', 'transactionStatus', 'pendingChange', 'reconciliationStatus', 'autoReconciled',
+               'clearedAt', 'clearedBy', 'reconciledAt', 'reconciledBy', 'createdAt', 'updatedAt', 'oldID'}
+    require_same_fields(current, doc, tuple(key for key in doc if key not in ignored),
+                        f"Journal {doc['sourceId']}")
 
 
 JOURNALS_BY_INVOICE_SQL = """
@@ -134,48 +161,26 @@ def upsert_invoice_journals(
     with coll.find(
         {"sourceSystem": {"$in": list({d['sourceSystem'] for d in journal_docs})},
          "sourceId": {"$in": [d['sourceId'] for d in journal_docs]}},
-        {"sourceSystem": 1, "sourceId": 1, "version": 1, "transactionStatus": 1,
-         "reconciliationStatus": 1, "clearanceStatus": 1, "pendingChange": 1,
-         "reconciledAt": 1, "clearedAt": 1, "voidedAt": 1, "reversedAt": 1,
-         "clearingRequired": 1, "invoice._id": 1},
         session=session,
     ) as cursor:
         existing_by_key = {(d['sourceSystem'], d['sourceId']): d for d in cursor}
 
     for template in journal_docs:
-        doc = dict(template)
-        doc["invoice"] = {"_id": invoice_id}
-        if invoice_doc:
-            doc["invoice"].update({key: invoice_doc[key] for key in ("number", "cost", "payment", "balance") if key in invoice_doc})
-            sender = invoice_doc.get("sender")
-            if sender:
-                doc["customer"] = {key: sender[key] for key in ("_id", "name") if key in sender}
-        if not doc.get('branch') and invoice_doc and invoice_doc.get('branch'):
-            doc['branch'] = dict(invoice_doc['branch'])
+        doc = journal_for_invoice(template, invoice_id, invoice_doc)
         validate_record("journal", doc)
         current = existing_by_key.get((doc["sourceSystem"], doc["sourceId"]))
-        if isinstance(current, dict) and (
-            current.get('pendingChange') or current.get('clearingRequired') or current.get('version', 1) > 1
-            or current.get('transactionStatus', 'ACTIVE') != 'ACTIVE'
-            or current.get('reconciliationStatus') == 'RECONCILED'
-            or current.get('clearanceStatus') == 'CLEARED'
-            or any(current.get(key) for key in ('reconciledAt', 'clearedAt', 'voidedAt', 'reversedAt'))
-        ):
-            raise ValueError(f"Journal {doc['sourceId']} has application lifecycle activity; offline import cannot replace it")
-        owner = (current or {}).get('invoice') or {}
-        if owner.get('_id') and owner['_id'] != invoice_id:
-            raise ValueError(f"Journal {doc['sourceId']} belongs to another invoice")
+        if current is not None:
+            review_journal_replay(current, doc)
+            written += 1
+            continue
         # Remove old one-row journals only inside the parent invoice transaction.
         coll.delete_many({"$or": [{"invoice.id": invoice_id}, {"invoice._id": invoice_id}],
                           "oldID": {"$in": doc["sourceJournalIds"]},
                           "sourceSystem": {"$exists": False}}, session=session)
 
-        initial_state = {key: doc.pop(key) for key in (
-            'version', 'transactionStatus', 'pendingChange', 'reconciliationStatus',
-            'autoReconciled', 'clearedAt', 'clearedBy', 'reconciledAt', 'reconciledBy') if key in doc}
         coll.update_one(
             {"sourceSystem": doc["sourceSystem"], "sourceId": doc["sourceId"]},
-            {"$set": doc, "$setOnInsert": initial_state},
+            {"$setOnInsert": doc},
             upsert=True,
             session=session,
         )

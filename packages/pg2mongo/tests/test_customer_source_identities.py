@@ -74,7 +74,8 @@ def test_previously_merged_mapping_is_not_silently_split(tmp_path):
 
 def test_same_contacts_already_imported_under_separate_ids_are_reused(tmp_path):
     customers = [{"_id": ObjectId(), "legacyCustomerId": key, "customerType": 1,
-                  "name": "Same Customer", "phones": [{"number": "+12015550100"}], "addresses": []}
+                  "name": "Same Customer", "phones": [{"number": "+12015550100"}], "addresses": [],
+                  "accountBalance": 0.0}
                  for key in (1, 2)]
     report = preview(tmp_path, [source(1), source(2)], database(customers))
     assert not report["blocked"]

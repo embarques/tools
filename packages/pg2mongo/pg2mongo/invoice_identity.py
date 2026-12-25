@@ -5,10 +5,20 @@ from copy import deepcopy
 import re
 
 from bson import ObjectId
+from pymongo import ReturnDocument
 
 from pg2mongo import collections as cols
 from pg2mongo.contract import validate_record
 from pg2mongo.references import validate_reference_batch
+from pg2mongo.replay import require_same_fields, require_same_money
+
+
+def review_invoice_finances(current, header):
+    require_same_money(current, header, ("cost", "payment", "discount", "balance", "surcharge"), "Invoice")
+    require_same_fields(current, header, ("registration", "isVoid", "isArchive", "paidStatus"), "Invoice")
+    for field in ("sender", "receiver", "branch"):
+        if (current.get(field) or {}).get("_id") != (header.get(field) or {}).get("_id"):
+            raise ValueError(f"Invoice {field} ownership differs from frozen source; reconcile before replay")
 
 
 def printed_key(value):
@@ -25,7 +35,10 @@ def existing_invoice(db, legacy_id, number, *, session=None):
     matches = list(db[cols.INVOICES].find(
         {"$or": [{"legacyInvoiceId": legacy_id}, {"oldID": legacy_id},
                  {"number": number_pattern(number)}]},
-        {"_id": 1, "legacyInvoiceId": 1, "oldID": 1, "number": 1, "invoiceDetails": 1, "receivedBy": 1, "supervisor": 1, "dailyRoute": 1, "dailyRouteId": 1, "receiverSignatures": 1, "receiverSignature": 1},
+        {key: 1 for key in ("_id", "legacyInvoiceId", "oldID", "number", "invoiceDetails", "receivedBy",
+                            "supervisor", "dailyRoute", "dailyRouteId", "receiverSignatures", "receiverSignature",
+                            "cost", "payment", "discount", "balance", "surcharge", "registration", "isVoid",
+                            "isArchive", "paidStatus", "sender", "receiver", "branch")},
         session=session,
     ))
     if len(matches) > 1:
@@ -169,6 +182,9 @@ def bind_details(db, invoice_id, number, details, *, session=None):
     for detail in details:
         legacy = detail["legacyDetailId"]
         previous = prior_details.get(legacy) or {}
+        if previous:
+            require_same_money(previous, detail, ("price", "total"), f"Detail {legacy}")
+            require_same_fields(previous, detail, ("quantity", "labels"), f"Detail {legacy}")
         detail["_id"] = previous.get("_id") or detail.get("_id") or ObjectId()
         detail["invoice"] = {"_id": invoice_id, "number": number}
         old_pieces = {}
@@ -183,6 +199,10 @@ def bind_details(db, invoice_id, number, details, *, session=None):
         for piece in detail["barcodes"]:
             key = printed_key(piece["number"])
             old, cat = old_pieces.get(key, {}), prior_catalog.get(key, {})
+            for stored in (old, cat):
+                if stored:
+                    require_same_fields(stored, piece, ("status", "container", "delivery"),
+                                        f"Barcode {piece['number']}")
             if old and (old.get("_id") != piece["_id"] or old.get("number") != piece["number"]):
                 raise ValueError(f"Conflicting source provenance for barcode {piece['number']}")
             if cat and (not isinstance(cat["_id"], int) or isinstance(cat["_id"], bool)
@@ -219,12 +239,30 @@ def bind_details(db, invoice_id, number, details, *, session=None):
     return details, pieces, refs
 
 
-def write_details(db, invoice_id, number, details, *, session):
-    details, pieces, refs = bind_details(db, invoice_id, number, details, session=session)
-    detail_coll, catalog = db[cols.INVOICE_DETAILS], db[cols.BARCODES]
+def reserve_barcode_ids(db, count, *, session):
+    """Reserve one block inside the parent invoice transaction; replay reserves none."""
+    if not count:
+        return 0
+    catalog = db[cols.BARCODES]
     highest = catalog.find_one({"_id": {"$type": "number"}}, sort=[("_id", -1)],
                                projection={"_id": 1}, session=session)
     next_id = int(highest["_id"]) if highest else 0
+    counters = db[cols.COUNTERS]
+    counters.update_one({"_id": "barcodes_id"}, {"$max": {"sequenceValue": next_id}},
+                        upsert=True, session=session)
+    counter = counters.find_one_and_update({"_id": "barcodes_id"},
+        {"$inc": {"sequenceValue": count}}, return_document=ReturnDocument.AFTER, session=session)
+    ceiling = counter["sequenceValue"]
+    if not isinstance(ceiling, int) or isinstance(ceiling, bool) or ceiling > 2**32 - 1:
+        raise ValueError("Catalog barcode numeric IDs exhausted or counter invalid")
+    return ceiling - count
+
+
+def write_details(db, invoice_id, number, details, *, session):
+    details, pieces, refs = bind_details(db, invoice_id, number, details, session=session)
+    detail_coll, catalog = db[cols.INVOICE_DETAILS], db[cols.BARCODES]
+    missing = sum(catalog_id is None for _, catalog_id in pieces)
+    next_id = reserve_barcode_ids(db, missing, session=session)
     mappings = []
     for piece, catalog_id in pieces:
         if catalog_id is None:
@@ -235,8 +273,9 @@ def write_details(db, invoice_id, number, details, *, session):
         catalog_doc = {**piece, "_id": catalog_id}
         validate_record("barcode", catalog_doc)
         # Preserve the catalog's own row ID, not the legacy embedded numeric ID.
-        catalog.replace_one({"_id": catalog_id, "invoice._id": invoice_id},
-                            catalog_doc, upsert=True, session=session)
+        catalog.update_one({"_id": catalog_id, "invoice._id": invoice_id},
+                           {"$set": {key: value for key, value in catalog_doc.items() if key != "_id"}},
+                           upsert=True, session=session)
         mappings.append({"sourceBarcodeId": piece["_id"], "number": piece["number"],
                          "barcodeId": str(piece["barcodeId"]), "catalogId": catalog_id})
     for detail in details:
