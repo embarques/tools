@@ -5,7 +5,7 @@ import click
 from pg2mongo import collections as cols
 from pg2mongo.employee_mapping import resolve_company
 from pg2mongo.clients import connect_mongo
-from pg2mongo.contract import validate_document, validate_record
+from pg2mongo.contract import validate_document, validate_record, validate_historical_invoice, validate_historical_detail
 from pg2mongo.references import REFERENCE_FIELDS
 from pg2mongo.transfer.common import resolve_settings_from_ctx
 
@@ -90,7 +90,11 @@ def audit_models(db):
         with db[collection].find({}).batch_size(500).max_time_ms(60000) as cursor:
             for doc in cursor:
                 try:
-                    if 'oldID' in doc or doc.get('sourceSystem') == 'pg2mongo':
+                    if kind == 'invoice' and doc.get('legacyInvoiceId'):
+                        validate_historical_invoice(doc)
+                    elif kind == 'detail' and doc.get('legacyDetailId'):
+                        validate_historical_detail(doc)
+                    elif 'oldID' in doc or doc.get('sourceSystem') == 'pg2mongo':
                         validate_record(kind, doc)
                     else:
                         validate_document(kind, doc)

@@ -28,7 +28,7 @@ def source_timestamp(doc, row, source, target):
 
 
 def build_invoice_detail_doc(detail_id, rec):
-    for field in ("quantity", "labels", "price", "amount"):
+    for field in ("labels", "price", "amount"):
         if rec.get(field) is None:
             raise ValueError(f"Detail {detail_id} missing {field}; reconcile the authoritative line")
     labels = rec["labels"]
@@ -38,12 +38,13 @@ def build_invoice_detail_doc(detail_id, rec):
         "legacyDetailId": source_id(detail_id, "detail ID"),
         "name": str(rec.get("description") or ""),
         "description": str(rec.get("description") or ""),
-        "quantity": float(rec["quantity"]),
         "labels": labels,
         "price": amount(rec["price"]),
         "total": amount(rec["amount"]),
         "barcodes": [],
     }
+    if rec.get("quantity") is not None:
+        doc["quantity"] = float(rec["quantity"])
     source_timestamp(doc, rec, "detail_created", "createdAt")
     source_timestamp(doc, rec, "detail_updated", "updatedAt")
     return doc
@@ -92,23 +93,57 @@ ORDER BY id, "barcode.id", "barcode.number"
 """
 
 
-def load_invoice_details(pg_conn, invoice_old_id, verbose=False, *, digest=None):
-    """Group flattened authoritative lines, including lines with zero labels."""
+def group_invoice_details(records, *, digest=None):
+    """Group the original flattened rows without recomputing billed amounts."""
     details = {}
+    for rec in records:
+        if digest is not None:
+            digest.update(json.dumps(rec, sort_keys=True, default=str).encode() + b"\n")
+        detail_id = source_id(rec.get("id"), "detail ID")
+        doc = build_invoice_detail_doc(detail_id, rec)
+        prior = details.setdefault(detail_id, doc)
+        if {k: v for k, v in prior.items() if k != "barcodes"} != {k: v for k, v in doc.items() if k != "barcodes"}:
+            raise ValueError(f"Conflicting flattened records for detail {detail_id}")
+        barcode = build_barcode_doc(rec)
+        if barcode is not None:
+            if rec.get("barcode.invoice_detail_id") != detail_id:
+                raise ValueError(f"Barcode {barcode['number']} has incorrect detail join")
+            prior["barcodes"].append(barcode)
+    return list(details.values())
+
+
+def load_invoice_details(pg_conn, invoice_old_id, verbose=False, *, digest=None, rows=None):
+    """Group flattened authoritative lines, including lines with zero labels."""
+    if rows is not None:
+        return group_invoice_details(rows, digest=digest)
     with pg_conn.cursor() as cur:
         cur.execute(DETAIL_SQL, (invoice_old_id,))
-        for row in cur:
-            rec = pg_row_to_dict(row, [desc[0] for desc in cur.description])
-            if digest is not None:
-                digest.update(json.dumps(rec, sort_keys=True, default=str).encode() + b"\n")
-            detail_id = source_id(rec.get("id"), "detail ID")
-            doc = build_invoice_detail_doc(detail_id, rec)
-            prior = details.setdefault(detail_id, doc)
-            if {k: v for k, v in prior.items() if k != "barcodes"} != {k: v for k, v in doc.items() if k != "barcodes"}:
-                raise ValueError(f"Conflicting flattened records for detail {detail_id}")
-            barcode = build_barcode_doc(rec)
-            if barcode is not None:
-                if rec.get("barcode.invoice_detail_id") != detail_id:
-                    raise ValueError(f"Barcode {barcode['number']} has incorrect detail join")
-                prior["barcodes"].append(barcode)
-    return list(details.values())
+        columns = [desc[0] for desc in cur.description]
+        return group_invoice_details((pg_row_to_dict(row, columns) for row in cur), digest=digest)
+
+
+def invoice_source_batches(pg_conn, headers, *, limit=0):
+    """At most 100 headers and 16 MiB of related source rows per batch."""
+    remaining = limit or None
+    query = DETAIL_SQL.replace('WHERE invoice_id = %s', 'WHERE invoice_id = ANY(%s)')
+    query = query.replace('ORDER BY id,', 'ORDER BY invoice_id, id,')
+    while remaining is None or remaining > 0:
+        batch = headers.fetchmany(min(100, remaining) if remaining else 100)
+        if not batch:
+            return
+        ids = [source_id(row['id'], 'invoice ID') for row in batch]
+        grouped, size = {}, 0
+        with pg_conn.cursor(name='pg2mongo_invoice_detail_batch') as cursor:
+            cursor.itersize = 500
+            cursor.execute(query, (ids,))
+            columns = [desc[0] for desc in cursor.description]
+            for row in cursor:
+                record = pg_row_to_dict(row, columns)
+                size += len(json.dumps(record, default=str).encode())
+                if size > 16 * 1024 * 1024:
+                    raise ValueError('Invoice source detail batch exceeds 16 MiB; review oversized history')
+                grouped.setdefault(record['invoice_id'], []).append(record)
+        for row in batch:
+            yield row, grouped.get(row['id'], [])
+        if remaining is not None:
+            remaining -= len(batch)

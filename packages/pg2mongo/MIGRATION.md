@@ -2,14 +2,21 @@
 
 ## Quick start — existing setup
 
-Use your existing `db.toml`, Python environment and installed Rust CLI. The company
+Use your existing `db.toml` and Python environment with the updated Rust CLI. The company
 must already be registered; the setup commands also work after recreating its tenant
 database. First-time installation and configuration are explained below.
 
 From your current workstation, run:
 
 ```bash
+cd /Users/hectorm/Workspace/emsys-cli
+git switch dev
+git pull --ff-only
+make install-cli
+
 cd /Users/hectorm/Workspace/tools/packages/pg2mongo
+git switch dev
+git pull --ff-only
 source .venv/bin/activate
 export PATH="/usr/local/bin:$PATH"
 
@@ -29,10 +36,14 @@ The full run imports only customers referenced by its invoices and pickups.
 Use `pg2mongo transfer customer` separately when you want the entire customer catalog.
 For a retry, keep the same date window and snapshot directory. For a new source
 cutoff, choose a fresh `transfer.snapshot_dir` in the same private `db.toml`.
+Tools checks the Rust activity source capability before starting writes; an older
+binary stops immediately with `make install-cli` instructions.
 
 For an exact retry, retain the original end date rather than expanding it to a
 new day. See [rerun safety by importer](RERUN_SAFETY.md): identities are reused,
 existing financial values are preserved, and conflicts stop for reconciliation.
+The [validation report](IMPORT_VALIDATION.md) records the complete local import,
+unlimited replay, source-total checks and regression results for this workflow.
 
 ## Detailed setup
 
@@ -175,7 +186,7 @@ reconciliation reports are saved privately by the CLI.
 | 6 | Invoice descriptions | PostgreSQL invoice-description shortcut catalog. |
 | 7 | Customers | Only senders/receivers referenced by the selected invoices and pickups, preserving each original balance and name. |
 | 8 | Containers | PostgreSQL containers, preserving source identities. |
-| 9 | Deliveries | PostgreSQL delivery records through the end date, including older references needed by invoices. |
+| 9 | Deliveries | PostgreSQL delivery records through the end date, plus every delivery referenced by the selected invoices, including scheduled future deliveries. |
 | 10 | Income statements | PostgreSQL income statements in the modification-date window; invoice-linked dependencies may also be imported. |
 | 11 | Invoices | Completed, non-void invoices in the modification-date window, their authoritative details, printed pieces and selected balanced journal entries. |
 | 12 | Pickups | All open appointments, including those outside the selected month. |
@@ -192,6 +203,31 @@ Customer duplicates remain separate, even when names or phones match. Missing
 names are preserved as empty strings as in the old importer; blank/placeholder
 names and duplicate contact groups are informational report findings. Previously
 merged target identities require explicit reconciliation before any customer writes.
+
+Historical invoice lines preserve the original billed `amount` as `total`, even
+when unit price is zero or `quantity × price` differs. Missing quantities remain
+absent and blank descriptions stay blank. Original overpayment balances and
+legacy paid statuses (including `CHECK`) are preserved; invoice arithmetic and
+balanced journal checks still apply. Moved barcodes retain their actual container
+and historical delivery references, even when those containers differ.
+
+Legacy chart identities are mapped to the seeded posting chart explicitly:
+`CASH` (1) → `CASH ON HAND` (1), `SALES` (6) → `SALES` (4), and
+`SALES DISCOUNTS` (18, revenue) → `SALES DISCOUNTS` (3, contra-revenue).
+Amounts and source journal line IDs are retained; receivable and discount debits
+are excluded from the cash-receipt amount. Other account matches require a
+unique posting name/type. Ambiguous or missing accounts still block the import.
+
+Invoice numbers retain their exact source spelling. Whitespace variants with
+different source IDs remain separate, matching the exact unique-number index;
+an exact duplicate number or conflicting source ownership still blocks import.
+
+Activity actors resolve through the imported numeric user IDs. Source-owned
+events without an actor ID remain unattributed; they are never assigned to the
+administrator. Events without a document ID retain their original text and are
+reported as informational findings. Missing descriptions or genuinely unresolved
+source actors still require review. Raw source metadata and decimal amount text
+are retained and verified after import, and repeated batches reuse their IDs.
 
 After importing, the importer runs the Rust CLI tenant migration to reconcile fields,
 indexes and sequences. It stops at the first failed resource; earlier writes

@@ -50,12 +50,12 @@ def activity_input(settings, input_path, *, validate=True, start_date=None, end_
 @click.option("--start-date", help="First PostgreSQL activity date (UTC).")
 @click.option("--end-date", help="Last PostgreSQL activity date (inclusive UTC).")
 @click.option("--report", "report_path", type=click.Path(dir_okay=False), help="Private migration reconciliation report.")
-@click.option("--approve-anomalies", is_flag=True, help="Accept reviewed unresolved actors, absent descriptions and entity IDs.")
-@click.option("--dry-run", is_flag=True, help="Run API previews for every frozen batch; no writes.")
+@click.option("--approve-anomalies", is_flag=True, help="Accept reviewed unresolved actors or absent descriptions; entity-less legacy events are informational.")
+@click.option("--dry-run", is_flag=True, help="Run native Rust previews for every frozen batch; no writes.")
 @verbose_option
 @click.pass_context
 def user_activity_cmd(ctx, input_path, report_path, approve_anomalies, dry_run, verbose, start_date=None, end_date=None):
-    """Import Tenares User Activity through the EMSYS API operations CLI."""
+    """Import Tenares User Activity through the native Rust operations CLI."""
     verbose = resolve_verbose(ctx, verbose)
     settings = resolve_settings_from_ctx(ctx, verbose=verbose)
     try:

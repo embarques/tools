@@ -21,6 +21,7 @@ USERS = "users"
 COUNTERS = "counters"
 ACCOUNTS = "accounts"
 CHART_ACCOUNTS = ACCOUNTS
+CHART_ACCOUNT_POSTED_FIELD = "hasPostedJournal"
 BARCODE_STATUSES = "barcode_statuses"
 INCOME_STATEMENTS = "income_statements"
 ROLES = "roles"

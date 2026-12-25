@@ -138,8 +138,13 @@ class Tenant:
         @contextmanager
         def find(self, query, projection, **kwargs):
             self.tenant.calls.append((self.name, query, projection, kwargs))
-            ids = query['_id']['$in']
-            yield iter(d for d in self.tenant.collections.get(self.name, []) if d['_id'] in ids)
+            if '$or' in query:
+                ids = query['$or'][0]['_id']['$in']
+                patterns = query['$or'][1]['name']['$in']
+            else:
+                ids, patterns = query['_id']['$in'], []
+            yield iter(d for d in self.tenant.collections.get(self.name, [])
+                       if d['_id'] in ids or any(p.search(d.get('name', '')) for p in patterns))
 
 
 def test_reference_validation_is_tenant_local_and_bounded():
@@ -189,6 +194,7 @@ def test_customer_resync_preserves_api_receiver_links():
     doc = build_customer_doc({'id': 1, 'name': 'Customer', 'c_type': 0, 'active': True, 'account_bal': 0})
     oid = ObjectId()
     entry = {'canonicalLegacyCustomerId': 1, 'legacyCustomerIds': [1]}
+    collection.find_one.return_value = {'_id': oid, 'legacyCustomerId': 1, 'accountBalance': 0}
     assert apply_group(db, 'tenant', entry, doc, {'_id': oid}, object()) == oid
     query, update = collection.update_one.call_args.args
     assert query['_id'] == oid

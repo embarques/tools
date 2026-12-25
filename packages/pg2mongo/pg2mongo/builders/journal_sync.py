@@ -157,6 +157,13 @@ def upsert_invoice_journals(
     journal_docs = [dict(doc, accounts=[dict(line) for line in doc["accounts"]]) for doc in journal_docs]
     resolve_journal_accounts(mongo_client[mongo_db_name], journal_docs, session=session)
     validate_reference_batch(mongo_client[mongo_db_name], "journal", journal_docs, session=session)
+    posted = sorted({line['_id'] for doc in journal_docs for line in doc['accounts']
+                     if 30 < line['_id'] < 3_900_000_000})
+    if posted:
+        result = mongo_client[mongo_db_name][cols.CHART_ACCOUNTS].update_many(
+            {'_id': {'$in': posted}}, {'$set': {cols.CHART_ACCOUNT_POSTED_FIELD: True}}, session=session)
+        if result.matched_count != len(posted):
+            raise ValueError('Journal posting accounts changed during import')
     # One indexed lookup for this invoice's bounded transaction identities.
     with coll.find(
         {"sourceSystem": {"$in": list({d['sourceSystem'] for d in journal_docs})},

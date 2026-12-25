@@ -21,9 +21,9 @@ Existing source metadata can still be refreshed by the importers listed below.
 | Invoice description | Source numeric ID; unchanged name/price is skipped without a mutation or repeat audit. Price changes retain the existing explicit catalog update behavior. |
 | Customer | One ObjectID and durable mapping per source ID, committed together. Similar contacts stay separate. Existing account balances must match the frozen source in preview and again inside the write transaction; replay never writes the balance or creation audit. |
 | Container | Numeric source `_id`; source sequence evidence and existing sequences are combined with `$max`. Replays cannot lower barcode/delivery sequences. |
-| Delivery | Numeric source `_id` upsert, mapped employee references. No payment, stock movement or journal posting is performed. |
+| Delivery | Numeric source `_id` upsert, mapped employee references. Full migration includes selected invoices' delivery dependencies even after the cutoff. No payment, stock movement or journal posting is performed. |
 | Income statement | Numeric source `_id`; summary totals and closeout documents are insert-only. Existing totals, state and financial context must match the source; replays cannot reopen or reset them. Invoice dependency synchronization follows the same rule. |
-| Invoice | Source ID plus unique printed number, checked before and inside the transaction. Existing financial values, lifecycle and party/branch ownership must match; replay does not write monetary values or creation audit fields. |
+| Invoice | Source ID plus exact unique source number, checked before and inside the transaction. Whitespace variants are preserved separately. Existing financial values, lifecycle and party/branch ownership must match; replay does not write monetary values or creation audit fields. |
 | Invoice details/barcodes/journals | Existing detail, printed-piece, shared barcode and journal source identities are reused. Detail amounts/quantities and piece status/container/delivery changes block replay. New numeric barcode IDs reserve one counter block above both persisted rows and reserved IDs in the invoice transaction; exact replay reserves none. Catalog updates preserve unrelated fields. Balanced historical journals are insert-only by unique source key and carry `invoicePaymentApplied`; replay never reposts receipts or resets lifecycle/application flags. |
 | Pickup | Legacy pickup identity with a unique index; counter allocation and insert are in one transaction. Existing numeric IDs are reused, completed/voided pickups remain unchanged, and creation audit fields are preserved. |
 | User activity | Unique `legacyActivityId` and `$setOnInsert`; repeated batches do not append duplicate history or apply their recorded amounts. |
@@ -40,6 +40,13 @@ Without explicit dates the command may select a later window based on target
 resume timestamps; that changes coverage, not the identity keys above. Keep the
 original end date fixed for an exact retry; expanding “today” selects new work.
 
-Source audit and regression fixtures were prepared without running the migration,
-connecting to databases, or executing tests. A live repeat-run rehearsal has not
-been performed by the agent.
+Historical invoice validation preserves independently entered line totals,
+overpayment balances, legacy paid statuses, missing quantities and blank line
+descriptions. Normal record validation remains strict; exceptions require a
+positive legacy source identity. Subsequent financial changes still block replay.
+The three reviewed chart crosswalks are documented in MIGRATION.md; ambiguous
+posting accounts are never chosen by fuzzy matching. Custom accounts used by a
+journal are marked posted in the same transaction as the invoice and journal.
+
+See [the validation report](IMPORT_VALIDATION.md) for the completed unrestricted
+import/replay rehearsal, unchanged collection fingerprints and test coverage.

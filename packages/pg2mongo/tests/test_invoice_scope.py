@@ -92,4 +92,5 @@ def test_missing_invoice_index_still_blocks_apply(monkeypatch, tmp_path, capsys)
     assert result["committed"] == 0
     assert any("Missing unique invoice-number index" in item["reason"] for item in result["errors"])
     sync.assert_not_called()
+    cursor.execute.assert_not_called()
     assert "5 outside window" in capsys.readouterr().out

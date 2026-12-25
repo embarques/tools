@@ -199,6 +199,8 @@ def operations_cli(settings):
         raise ValueError("Install the direct-migration Rust CLI with make install-cli from emsys-cli") from exc
     if not isinstance(capability, dict) or capability.get("transport") != "mongodb" or capability.get("protocolVersion") != 1 or capability.get("requiresApi") is not False:
         raise ValueError("The installed CLI still requires the API or is the retired Go CLI; install the direct-migration Rust CLI with make install-cli")
+    if capability.get('activitySourceVersion') != 1:
+        raise ValueError('Rust CLI is out of date; run make install-cli in emsys-cli before migrating (activity source version 1 required)')
     return exe
 
 

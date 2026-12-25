@@ -14,6 +14,7 @@ import re
 import subprocess
 
 from bson import ObjectId
+from bson.int64 import Int64
 
 SNAPSHOT = Path(__file__).with_name('api_contract.json')
 ROOTS = {
@@ -95,12 +96,12 @@ def _validate(type_name, value, path, *, top=False):
     elif type_name == 'bool':
         valid = isinstance(value, bool)
     elif type_name in ('float64', 'float32'):
-        valid = type(value) in (int, float) and math.isfinite(value)
+        valid = type(value) in (int, float, Int64) and math.isfinite(value)
     elif re.fullmatch(r'u?int(8|16|32|64)?', type_name):
         unsigned = type_name.startswith('u')
         bits = int(re.search(r'\d+', type_name)[0]) if re.search(r'\d+', type_name) else 64
         low, high = (0, 2**bits - 1) if unsigned else (-2**(bits-1), 2**(bits-1)-1)
-        valid = type(value) is int and low <= value <= min(high, 2**63-1)
+        valid = type(value) in (int, Int64) and low <= value <= min(high, 2**63-1)
     else:
         raise ValueError(f'{path}: unsupported API type {type_name}')
     if not valid:
@@ -274,7 +275,24 @@ def validate_historical_customer(doc):
     return _validate_record('customer', doc, required)
 
 
-def _validate_record(kind, doc, required):
+def validate_historical_invoice(doc):
+    _validate('uint32', doc.get('legacyInvoiceId'), 'invoice.legacyInvoiceId')
+    if not doc['legacyInvoiceId']:
+        raise ValueError('invoice: historical source identity required')
+    return _validate_record('invoice', doc, _REQUIRED['invoice'], historical=True)
+
+
+def validate_historical_detail(doc):
+    _validate('uint32', doc.get('legacyDetailId'), 'detail.legacyDetailId')
+    if not doc['legacyDetailId']:
+        raise ValueError('detail: historical source identity required')
+    # Legacy billing amounts were entered independently of unit price/quantity.
+    # Preserve absent quantity and blank descriptions instead of inventing values.
+    required = tuple(key for key in _REQUIRED['detail'] if key not in ('quantity', 'name'))
+    return _validate_record('detail', doc, required, historical=True)
+
+
+def _validate_record(kind, doc, required, *, historical=False):
     from pg2mongo.money import cents, balanced_accounts
     validate_document(kind, doc)
     for key in required:
@@ -292,17 +310,17 @@ def _validate_record(kind, doc, required):
             raise ValueError('customer.addresses: stable ObjectID required')
     if kind == 'invoice':
         values = {key: cents(doc[key]) for key in ('cost', 'discount', 'payment', 'balance', 'surcharge')}
-        if any(value < 0 for value in values.values()):
+        if any(value < 0 for key, value in values.items() if not (historical and key == 'balance')):
             raise ValueError('invoice: negative financial totals')
         if values['balance'] != values['cost'] - values['discount'] - values['payment']:
             raise ValueError('invoice.balance: must equal cost - discount - payment')
-        if doc['paidStatus'] != ('CLOSED' if values['balance'] == 0 else 'OPEN'):
+        if not historical and doc['paidStatus'] != ('CLOSED' if values['balance'] == 0 else 'OPEN'):
             raise ValueError('invoice.paidStatus: inconsistent with balance')
     if kind in ('detail', 'invoice_description'):
         for key in ('quantity', 'price', 'total', 'labels'):
             if key in doc and doc[key] < 0:
                 raise ValueError(f'{kind}.{key}: negative amount')
-        if kind == 'detail' and cents(doc['total']) != cents(cents(doc['price']) * Decimal(str(doc['quantity']))):
+        if kind == 'detail' and not historical and cents(doc['total']) != cents(cents(doc['price']) * Decimal(str(doc['quantity']))):
             raise ValueError('detail.total: must equal quantity * price')
     if kind == 'journal':
         method = (doc.get('paymentMethod') or {}).get('name')
