@@ -31,6 +31,11 @@ Existing source metadata can still be refreshed by the importers listed below.
 
 Financial discrepancies require reconciliation. A replay is not a way to refresh
 balances after staff activity or silently accept a changed financial source.
+Legacy journal groups may contain a business row such as `PAYMENT` and a
+`SYSTEM` counter-entry. Both remain in the same balanced journal, with all source
+line IDs retained. The business row determines the transaction type; `SYSTEM`
+does not create a second journal or additional receipt. Groups with conflicting
+business types, only `SYSTEM` rows, or unequal debits and credits still stop.
 Without explicit dates the command may select a later window based on target
 resume timestamps; that changes coverage, not the identity keys above. Keep the
 original end date fixed for an exact retry; expanding “today” selects new work.

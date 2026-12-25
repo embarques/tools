@@ -8,6 +8,10 @@ from pg2mongo.money import amount, balanced_accounts, cents
 from pg2mongo.utils import decimal_to_float, to_utc
 
 
+def transaction_type(row):
+    return (row.get('transaction_type_description') or 'OTHER').strip().upper().replace(' ', '-').replace('_', '-')
+
+
 def _build_account(row):
     account = {
         '_id': int(row.get('account_chart_id') or 0),
@@ -50,7 +54,7 @@ def build_journal_doc(row: Dict[str, Any]) -> Dict[str, Any]:
         'sourceId': f"journal-transaction:{int(row.get('transaction_id') or 0)}",
         'sourceJournalIds': [int(row['id'])],
         'transactionBalance': decimal_to_float(row.get('open_balance_temp') or 0),
-        'transactionType': (row.get('transaction_type_description') or 'OTHER').strip().upper().replace(' ', '-').replace('_', '-'),
+        'transactionType': transaction_type(row),
         'accounts': [account],
     }
 
@@ -68,13 +72,22 @@ def build_journal_transactions(rows):
         statements = {int(row.get('income_statement_id') or 0) for row in group} - {0}
         if len(statements) > 1:
             raise ValueError(f'Journal transaction {txn} has conflicting income statements')
-        for field in ('branch_id', 'invoice_id', 'payment_method_id', 'transaction_type_description', 'currency', 'rate'):
+        for field in ('branch_id', 'invoice_id', 'payment_method_id', 'currency', 'rate'):
             values = {row.get(field) for row in group if row.get(field) not in (None, '', 0)}
             if len(values) > 1:
                 raise ValueError(f'Journal transaction {txn} has conflicting {field}')
         if len({int(row['id']) for row in group}) != len(group):
             raise ValueError(f'Journal transaction {txn} repeats a source line')
-        doc = build_journal_doc(group[0])
+        # Legacy SYSTEM rows are the other side of the business entry. Keep
+        # their accounts and source identities, but never classify by their label.
+        business_rows = [row for row in group if transaction_type(row) != 'SYSTEM']
+        business_types = {transaction_type(row) for row in business_rows}
+        if not business_rows:
+            raise ValueError(f'Journal transaction {txn} has only SYSTEM entries; business type is required')
+        if len(business_types) != 1:
+            raise ValueError(f'Journal transaction {txn} has conflicting transaction_type_description')
+        business = business_rows[0]
+        doc = build_journal_doc(business)
         if statements:
             doc['incomeStatement'] = {'_id': next(iter(statements))}
         else:
@@ -105,11 +118,11 @@ def build_journal_transactions(rows):
         doc['reconciledBy'] = None
         doc['paymentMethod']['name'] = {'CHEQUE': 'CHECK'}.get(
             doc['paymentMethod']['name'], doc['paymentMethod']['name'])
-        if group[0].get('currency'):
-            doc['currency'] = group[0]['currency']
-        supervisor = int(group[0].get('supervisor_id') or 0)
+        if business.get('currency'):
+            doc['currency'] = business['currency']
+        supervisor = int(business.get('supervisor_id') or 0)
         if supervisor:
-            doc['employee'] = {'_id': supervisor, 'name': group[0].get('supervisor_name') or ''}
+            doc['employee'] = {'_id': supervisor, 'name': business.get('supervisor_name') or ''}
         validate_document('journal', doc)
         docs.append(doc)
     return docs
